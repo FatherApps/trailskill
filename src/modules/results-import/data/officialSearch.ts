@@ -78,7 +78,7 @@ export interface OfficialSearchRepository {
    * `course` is the pool length the guardian picked, sent only for a candidate that asked for it (`courseRequired`).
    */
   confirmTournament(input: { athleteId: string; organizationId: string; candidateId: string; course?: PoolCode }): Promise<SearchOutcome<TournamentResult[]>>;
-  /** Online only. The tournaments of a year (four figures) the live source has, newest first. Spends the server's limit of one listing per year a minute. */
+  /** Online only. The tournaments of a year (2020 to the current one) the live source has, newest first. Spends the server's limit of one listing per year a minute. */
   liveTournaments(athleteId: string, year: number): Promise<SearchOutcome<LiveTournament[]>>;
 }
 

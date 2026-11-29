@@ -507,10 +507,20 @@ describe('the liveTournaments action', () => {
     ['a year of three figures', { ...body, year: 999 }],
     ['a year of five figures', { ...body, year: 10000 }],
     ['a negative year', { ...body, year: -2026 }],
+    ['a year before 2020', { ...body, year: 2019 }],
+    ['a year after the current one', { ...body, year: 2027 }],
   ])('is a bad request with %s, and asks nothing', async (_case, request) => {
     const s = setup();
-    expect((await s.post(request)).status).toBe(400);
+    const response = await s.post(request);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'bad_request' } });
     expect(s.calls).toEqual([]);
+  });
+
+  it.each([2020, 2026])('accepts %i, from 2020 to the current year', async (year) => {
+    const s = setup();
+    expect((await s.post({ ...body, year })).status).toBe(200);
+    expect(s.calls).toEqual([{ method: 'liveTournaments', argument: { userId: USER, athleteId: ATHLETE, year } }]);
   });
 
   it.each([
