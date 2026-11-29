@@ -158,6 +158,22 @@ describe('the 15 s of a whole walk', () => {
     expect(fetchImpl.mock.calls[3][1]?.signal?.aborted).toBe(true);
   });
 
+  it('is still too slow when the timer fires a few ms before the clock reaches the deadline', async () => {
+    const fetchImpl = jest.fn((url: string, _init?: RequestInit) => (url.includes('/001/') ? slow(1_000, page)() : new Promise<Response>(() => undefined)));
+    const real = Date.now;
+    // The clock reads 10 ms behind the timers from the second request on.
+    const clock = jest.spyOn(Date, 'now');
+    const start = real();
+    clock.mockImplementation(() => {
+      const now = real();
+      return now - start >= 15_000 ? now - 10 : now;
+    });
+    const outcome = await run(fetchImpl, 15_000);
+    clock.mockRestore();
+    expect(outcome).toBeInstanceOf(ProviderUnavailableError);
+    expect(outcome).not.toBeInstanceOf(SourceUnreachableError);
+  });
+
   it('is unreachable when the first folder gets no answer in that time', async () => {
     const fetchImpl = jest.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => undefined));
     expect(await run(fetchImpl, 15_000)).toBeInstanceOf(SourceUnreachableError);

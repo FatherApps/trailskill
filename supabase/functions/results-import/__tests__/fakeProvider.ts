@@ -91,7 +91,7 @@ export function createFakePlatform(options: PlatformOptions = {}): TournamentPro
     }),
     liveTournaments: options.live && (async (year) => (await options.live!(year)) as Awaited<ReturnType<NonNullable<TournamentProvider['liveTournaments']>>>),
     setFailure: (error) => void (failWith = error),
-    accepts:options.accepts ?? ((url) => url.startsWith('https://games.example.test/')),
+    accepts: options.accepts ?? ((url) => url.startsWith('https://games.example.test/')),
     async listTournaments(years) {
       listCalls.push([...years]);
       if (failWith) throw failWith;

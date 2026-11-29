@@ -10,6 +10,7 @@ export const MAX_GAPS = 5;
 export const MAX_INDEX_BYTES = 1024 * 1024;
 /** The most a whole walk takes, however many folders the year has. */
 export const WALK_TIMEOUT_MS = 15_000;
+const TIMER_SLACK_MS = 50;
 
 // The only host the server ever asks, an exact constant. Nothing else in the codebase writes this name.
 const HOST = 'meet.fecna.com.co';
@@ -42,7 +43,8 @@ export function createFolderWalk(fetchImpl: FetchImpl = fetch) {
       try {
         page = await fetchBounded(fetchImpl, `${sourceUrl}evtindex.htm`, MAX_INDEX_BYTES, 'GET', left);
       } catch (error) {
-        if (error instanceof SourceUnreachableError && number > 1 && Date.now() >= deadline) throw tooSlow();
+        // A timer may fire a few ms before the wall clock reaches the deadline.
+        if (error instanceof SourceUnreachableError && number > 1 && deadline - Date.now() < TIMER_SLACK_MS) throw tooSlow();
         if (!(error instanceof NoFileError)) throw error;
         gaps += 1;
         continue;
