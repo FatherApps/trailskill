@@ -65,7 +65,7 @@ export function createProviderRegistry(adapters: readonly ResultsProvider[], pla
       });
     },
 
-    /** The platform adapter of a `results_platform` organization itself (a platform has no parents to walk), or null. */
+    /** The platform adapter of a `results_platform` organization itself (its parents are never walked), or null. */
     platformFor(organizations: readonly OrganizationData[], organizationId: string): TournamentProvider | null {
       const organization = organizations.find((candidate) => candidate.id === organizationId);
       return (organization && platformByKey.get(providerOf(organization, 'results_platform') ?? '')) || null;

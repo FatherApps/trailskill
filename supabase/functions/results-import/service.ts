@@ -437,7 +437,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
     async refreshTournaments(): Promise<Outcome<{ refreshed: number; skipped: number }>> {
       const year = new Date(now()).getUTCFullYear();
       const years = Array.from({ length: year - FIRST_CATALOG_YEAR + 1 }, (_, index) => FIRST_CATALOG_YEAR + index);
-      let [refreshed, skipped, failed] = [0, 0, 0];
+      // `empty` counts the refreshed lists with nothing in them: a platform that keeps no catalog must not hide that another one failed.
+      let [refreshed, skipped, failed, empty] = [0, 0, 0, 0];
       for (const { provider, organizationId } of registry.platformOrganizations(await organizationChain())) {
         const claimed = await tournaments.claim({ organizationId, intervalMs: TOURNAMENT_REFRESH_INTERVAL_MS });
         if (claimed.status === 'fresh') {
@@ -470,12 +471,13 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
           throw error;
         }
         refreshed += 1;
+        if (listed.length === 0) empty += 1;
         // The list lags: the last 7 days (up to today) that it and the catalog lack are asked of the platform. What this finds is a bonus: a stop,
         // a failure or an answer that is not valid leaves the refresh as it is, and the list overwrites a day the probe completed.
         const recent = Array.from({ length: 7 }, (_, index) => dateKeyOf(now() - (6 - index) * 24 * 60 * 60 * 1000));
         await probeDays(provider, organizationId, recent).catch(() => undefined);
       }
-      return refreshed === 0 && failed > 0 ? UNAVAILABLE : { ok: true, value: { refreshed, skipped } };
+      return refreshed === empty && failed > 0 ? UNAVAILABLE : { ok: true, value: { refreshed, skipped } };
     },
 
     // The tournaments of a year a platform publishes live, for the registered platform that lists them (exactly one, never a guess). Asked
@@ -633,7 +635,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
         // a federation's, or the platform's when the organization is a results platform.
         if (taken.organizationId !== organizationId) return fail({ code: 'unknown_id' });
         const organizations = await organizationChain(organizationId);
-        const provider = registry.resolve(organizations, organizationId) ?? registry.platformFor(organizations, organizationId);
+        // The platform first: a platform organization may hang from a federation, whose adapter `resolve` would find by walking up.
+        const provider = registry.platformFor(organizations, organizationId) ?? registry.resolve(organizations, organizationId);
         if (!provider) return fail({ code: 'no_provider' });
         if (taken.provider !== provider.key) return fail({ code: 'unknown_id' });
 

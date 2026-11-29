@@ -6,10 +6,10 @@ import { plain } from './shared.ts';
 const LOST_LETTER = /[?•�]/;
 
 // The wanted word is the printed one when each of its letters is the printed letter or a lost one.
-const sameWord = (wanted: string, printed: string) =>
+export const sameWord = (wanted: string, printed: string) =>
   wanted.length === printed.length && [...printed].every((char, at) => char === wanted[at] || LOST_LETTER.test(char));
 
-const firstWord = (text: string) => plain(text).split(' ')[0] ?? '';
+export const firstWord = (text: string) => plain(text).split(' ')[0] ?? '';
 
 /**
  * The athlete's rows in a PDF, found by what the PDF shows of a person: the birth date (YYMMDD) and the first name and first surname, no accents
