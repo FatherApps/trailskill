@@ -1,7 +1,7 @@
 import { isPool } from '../../../src/core/sport/catalogs.ts';
 import type { ImportRecorder } from './actions.ts';
 import type { OrganizationData } from './registry.ts';
-import { InvalidSourceKeyError, NotAuthorizedError, type AthleteProfiles, type Claim, type Confirmations, type IdentityNumbers, type PendingStore, type QueryGate, type TournamentCatalog } from './service.ts';
+import { InvalidSourceKeyError, NotAuthorizedError, type AthleteProfiles, type Claim, type Confirmations, type IdentityNumbers, type ListingGate, type PendingStore, type QueryGate, type TournamentCatalog } from './service.ts';
 
 // The message is typed so it can be seen and dropped: errors built here never repeat it.
 export type DbError = { code?: string; message?: string };
@@ -24,6 +24,34 @@ const INVALID_VALUE = '22023';
 // An error carries the Postgres code and nothing else: the message of a failed call could echo an argument.
 const failure = (what: string, error: DbError | null) => new Error(`${what} failed${error ? ` (${error.code ?? 'unknown'})` : ''}`);
 
+// The answer of a claim function, `{ retry_at, claimed_at }` or 42501. `claimed_at` stays the string the database wrote.
+function claimFrom(what: string, data: unknown, error: DbError | null): Claim {
+  if (error?.code === NOT_AUTHORIZED) return { status: 'not_authorized' };
+  if (error) throw failure(what, error);
+  // PostgREST answers one object for OUT parameters; a one-element list is accepted too.
+  const row = Array.isArray(data) && data.length === 1 ? data[0] : data;
+  const { retry_at: retryAtValue, claimed_at: claimedAt } = (typeof row === 'object' && row !== null ? row : {}) as Record<string, unknown>;
+  if (retryAtValue === null && typeof claimedAt === 'string' && claimedAt !== '') return { status: 'allowed', claimedAt };
+  const retryAt = typeof retryAtValue === 'string' ? new Date(retryAtValue) : null;
+  if (!retryAt || Number.isNaN(retryAt.getTime())) throw failure(what, null);
+  return { status: 'rate_limited', retryAt: retryAt.toISOString() };
+}
+
+/** `public.results_import_claim_listing` / `_release_listing`: the live listing's claim, per user and year. */
+export function createListingGate(db: Db): ListingGate {
+  return {
+    async claim({ athleteId, userId, year, intervalMs }) {
+      const { data, error } = await db.rpc('results_import_claim_listing', { athlete: athleteId, requested_by: userId, listing_year: year, min_interval: `${intervalMs / 1000} seconds` });
+      return claimFrom('Claiming the listing', data, error);
+    },
+    async release({ userId, year, claimedAt }) {
+      const { data, error } = await db.rpc('results_import_release_listing', { requested_by: userId, listing_year: year, claimed_at: claimedAt });
+      if (error || typeof data !== 'boolean') throw failure('Releasing the listing', error);
+      return data;
+    },
+  };
+}
+
 /**
  * `public.results_import_claim_query` (or `results_import_claim_results_query` when `searchTtlMs` is given), per athlete and provider, answers
  * `{ retry_at, claimed_at }`: `retry_at` null and the instant taken (claim taken or shared with a confirmed search), or the
@@ -38,15 +66,7 @@ export function createQueryGate(db: Db): QueryGate {
         searchTtlMs === undefined
           ? await db.rpc('results_import_claim_query', args)
           : await db.rpc('results_import_claim_results_query', { ...args, search_ttl: `${searchTtlMs / 1000} seconds` });
-      if (error?.code === NOT_AUTHORIZED) return { status: 'not_authorized' };
-      if (error) throw failure('Claiming the source query', error);
-      // PostgREST answers one object for OUT parameters; a one-element list is accepted too.
-      const row = Array.isArray(data) && data.length === 1 ? data[0] : data;
-      const { retry_at: retryAtValue, claimed_at: claimedAt } = (typeof row === 'object' && row !== null ? row : {}) as Record<string, unknown>;
-      if (retryAtValue === null && typeof claimedAt === 'string' && claimedAt !== '') return { status: 'allowed', claimedAt };
-      const retryAt = typeof retryAtValue === 'string' ? new Date(retryAtValue) : null;
-      if (!retryAt || Number.isNaN(retryAt.getTime())) throw failure('Claiming the source query', null);
-      return { status: 'rate_limited', retryAt: retryAt.toISOString() };
+      return claimFrom('Claiming the source query', data, error);
     },
     async release({ athleteId, provider, claimedAt, intervalMs, retryAfterMs }) {
       const { data, error } = await db.rpc('results_import_release_claim', {

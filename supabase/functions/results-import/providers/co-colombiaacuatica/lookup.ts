@@ -84,18 +84,18 @@ async function download(fetchImpl: FetchImpl, url: string, signal: AbortSignal, 
 }
 
 /**
- * One GET with the rules every request to the platform follows: 30 s in all (`TOTAL_TIMEOUT_MS`), redirects answered and never followed,
+ * One GET with the rules every request to the platform follows: 30 s in all (`TOTAL_TIMEOUT_MS`, or the shorter `timeoutMs` of a caller with its own deadline), redirects answered and never followed,
  * a 404 and the size `limit` as typed "unavailable". Only a platform that did not answer is `SourceUnreachableError`. The deadline
  * covers the wait on the network only; what the caller does with the bytes has none.
  */
-export async function fetchBounded(fetchImpl: FetchImpl, url: string, limit: number, method: 'GET' | 'HEAD' = 'GET'): Promise<Uint8Array> {
+export async function fetchBounded(fetchImpl: FetchImpl, url: string, limit: number, method: 'GET' | 'HEAD' = 'GET', timeoutMs = TOTAL_TIMEOUT_MS): Promise<Uint8Array> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       controller.abort();
       reject(new SourceUnreachableError());
-    }, TOTAL_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([download(fetchImpl, url, controller.signal, limit, method), deadline]);

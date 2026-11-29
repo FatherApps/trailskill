@@ -1,6 +1,6 @@
 import { isDistance, isPool, isStroke, type PoolCode } from '../../../src/core/sport/catalogs.ts';
 import { keyHasNumber, normalizeNumber } from './identityNumber.ts';
-import { BirthDateRequiredError, NoFileError, SourceUnreachableError, type Affiliation, type Candidate, type MatchedBy, type NormalizedResult, type ResultsProvider, type TournamentAthlete, type TournamentEntry, type TournamentProvider, type TournamentResult, type TournamentSearch } from './port.ts';
+import { BirthDateRequiredError, NoFileError, SourceUnreachableError, type Affiliation, type Candidate, type LiveTournament, type MatchedBy, type NormalizedResult, type ResultsProvider, type TournamentAthlete, type TournamentEntry, type TournamentProvider, type TournamentResult, type TournamentSearch } from './port.ts';
 import type { OrganizationData, ProviderRegistry } from './registry.ts';
 
 // Decided by the maintainer on 2026-11-23: one source query per athlete and provider every minute, search and refresh alike.
@@ -10,6 +10,9 @@ export const QUERY_INTERVAL_MS = 60 * 1000;
 
 // Short enough that a passing blip is retried within a minute, long enough that a source that is down is not hammered by repeated taps.
 export const RETRY_AFTER_FAILURE_MS = 60 * 1000;
+
+// The live listing of a year has its own limit: one per user and year in this time (it belongs to no athlete's query).
+export const LISTING_INTERVAL_MS = 60 * 1000;
 
 // A platform is asked for its list of tournaments at most once per day: the list changes a few times a month.
 export const TOURNAMENT_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -71,6 +74,16 @@ export interface QueryGate {
    * longer matches. Implemented by `public.results_import_release_claim`.
    */
   release(request: { athleteId: string; provider: string; claimedAt: string; intervalMs: number; retryAfterMs: number }): Promise<boolean>;
+}
+
+/**
+ * Implemented by `public.results_import_claim_listing`, which atomically checks `results_import_access` and keeps one claim per user and
+ * year, and `public.results_import_release_listing`. `claimedAt` is an opaque token, as in `Claim`.
+ */
+export interface ListingGate {
+  claim(request: { athleteId: string; userId: string; year: number; intervalMs: number }): Promise<Claim>;
+  /** Gives a claim back, only while nobody claimed since: the next one does not wait. */
+  release(request: { userId: string; year: number; claimedAt: string }): Promise<boolean>;
 }
 
 /**
@@ -229,6 +242,14 @@ function cleanList<T>(raw: unknown, cleanItem: (item: unknown) => T | null): T[]
   return items.some((item) => item === null) ? null : (items as T[]);
 }
 
+// A tournament of a live listing, rebuilt with only the declared fields: of the year asked, with real days. Anything else spoils the list.
+function cleanLive(raw: unknown, asked: number): LiveTournament | null {
+  if (!isRecord(raw)) return null;
+  const { year, folder, name, startDate, endDate, sourceUrl } = raw;
+  if (year !== asked || !isKey(folder) || !isKey(name) || !isRealDate(startDate) || !isRealDate(endDate) || !isKey(sourceUrl)) return null;
+  return { year: asked, folder, name, startDate, endDate, sourceUrl };
+}
+
 // What the platform's lookup answers once cleaned: how the person was found, the pool length the tournament itself states, and the rows.
 type FoundSearch = { athlete: { name: string; club: string | null }; results: TournamentResult[]; matchedBy: MatchedBy; course: PoolCode | null };
 
@@ -295,11 +316,12 @@ type Dependencies = {
   pending: PendingStore;
   tournaments: TournamentCatalog;
   athletes: AthleteProfiles;
+  listings: ListingGate;
 };
 
 type Who = { userId: string; athleteId: string; organizationId: string };
 
-export function createResultsImport({ registry, gate, identityNumbers, confirmations, organizationChain, pending, tournaments, athletes, now = Date.now }: Dependencies & { now?: () => number }) {
+export function createResultsImport({ registry, gate, identityNumbers, confirmations, organizationChain, pending, tournaments, athletes, listings, now = Date.now }: Dependencies & { now?: () => number }) {
   const providerFor = async (organizationId: string) => registry.resolve(await organizationChain(organizationId), organizationId);
 
   // What a pasted address or the key of a listed tournament picks: the platform, its organization, and how to ask it about one number.
@@ -333,9 +355,14 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
   // keeps it spent. A release that fails leaves the claim spent too.
   // `clean` takes the adapter's whole answer and returns the value rebuilt with only what the service declares, or null when it is invalid.
   async function query<T>(who: Who, provider: string, claimedAt: string, call: () => Promise<unknown>, clean: (raw: unknown) => T | null): Promise<Outcome<T>> {
+    return ask(() => gate.release({ athleteId: who.athleteId, provider, claimedAt, intervalMs: QUERY_INTERVAL_MS, retryAfterMs: RETRY_AFTER_FAILURE_MS }), call, clean);
+  }
+
+  // The rules of `query` for any claim: `release` gives it back.
+  async function ask<T>(release: () => Promise<unknown>, call: () => Promise<unknown>, clean: (raw: unknown) => T | null): Promise<Outcome<T>> {
     const giveBack = async () => {
       try {
-        await gate.release({ athleteId: who.athleteId, provider, claimedAt, intervalMs: QUERY_INTERVAL_MS, retryAfterMs: RETRY_AFTER_FAILURE_MS });
+        await release();
       } catch {
         // The claim simply stays spent.
       }
@@ -449,6 +476,25 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
         await probeDays(provider, organizationId, recent).catch(() => undefined);
       }
       return refreshed === 0 && failed > 0 ? UNAVAILABLE : { ok: true, value: { refreshed, skipped } };
+    },
+
+    // The tournaments of a year a platform publishes live, for the registered platform that lists them (exactly one, never a guess). Asked
+    // when the person asks and saved nowhere. The claim, per user and year, also checks that the user may import the athlete's results.
+    async liveTournaments({ userId, athleteId, year }: { userId: string; athleteId: string; year: number }): Promise<Outcome<{ tournaments: LiveTournament[] }>> {
+      const live = registry.platformOrganizations(await organizationChain()).filter(({ provider }) => provider.liveTournaments);
+      if (live.length !== 1) return fail({ code: 'no_provider' });
+      const [{ provider }] = live;
+      const claimed = await listings.claim({ athleteId, userId, year, intervalMs: LISTING_INTERVAL_MS });
+      if (claimed.status === 'rate_limited') return fail({ code: 'rate_limited', retryAt: claimed.retryAt });
+      if (claimed.status === 'not_authorized') return fail({ code: 'not_authorized' });
+      return ask(
+        () => listings.release({ userId, year, claimedAt: claimed.claimedAt }),
+        () => provider.liveTournaments!(year),
+        (raw) => {
+          const tournaments = cleanList(raw, (item) => cleanLive(item, year));
+          return tournaments && { tournaments };
+        },
+      );
     },
 
     async findCandidates(who: Who & { firstName: string; lastName: string }): Promise<Outcome<PublicCandidate[]>> {

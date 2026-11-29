@@ -134,6 +134,42 @@ describe('liveTournaments', () => {
   });
 });
 
+describe('the 15 s of a whole walk', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+  const slow = (ms: number, answer: () => Response) => () => new Promise<Response>((done) => setTimeout(() => done(answer()), ms));
+  const run = async (fetchImpl: jest.Mock, ms: number) => {
+    const outcome = createCoFecnaMeet(fetchImpl).liveTournaments!(2026).then(
+      (list) => list,
+      (error: unknown) => error,
+    );
+    await jest.advanceTimersByTimeAsync(ms);
+    return outcome;
+  };
+
+  it('is unavailable, not unreachable, when the site answers but the walk does not end in time, and stops asking', async () => {
+    const fetchImpl = jest.fn((_url: string, _init?: RequestInit) => slow(4_000, page)());
+    const outcome = await run(fetchImpl, 15_000);
+    expect(outcome).toBeInstanceOf(ProviderUnavailableError);
+    expect(outcome).not.toBeInstanceOf(SourceUnreachableError);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(fetchImpl.mock.calls[3][1]?.signal?.aborted).toBe(true);
+  });
+
+  it('is unreachable when the first folder gets no answer in that time', async () => {
+    const fetchImpl = jest.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => undefined));
+    expect(await run(fetchImpl, 15_000)).toBeInstanceOf(SourceUnreachableError);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists a walk that ends inside the time', async () => {
+    const fetchImpl = jest.fn((url: string, _init?: RequestInit) => slow(2_000, url.includes('/001/') ? page : () => status(404))());
+    expect(await run(fetchImpl, 14_000)).toHaveLength(1);
+  });
+});
+
 describe('parseEventIndex', () => {
   it('reads the title, the dates and one link per event', () => {
     const links = [

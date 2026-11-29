@@ -1,4 +1,4 @@
-import { createAccess, createAthleteProfiles, createConfirmationReader, createConfirmations, createIdentityNumbers, createImportRecorder, createOrganizationChain, createPendingStore, createQueryGate, createTournamentCatalog, type Db, type DbError } from '../adapters.ts';
+import { createAccess, createAthleteProfiles, createConfirmationReader, createConfirmations, createIdentityNumbers, createImportRecorder, createListingGate, createOrganizationChain, createPendingStore, createQueryGate, createTournamentCatalog, type Db, type DbError } from '../adapters.ts';
 import { CANDIDATE_TTL_MS, InvalidSourceKeyError, NotAuthorizedError, QUERY_INTERVAL_MS, RETRY_AFTER_FAILURE_MS, TOURNAMENT_REFRESH_INTERVAL_MS } from '../service.ts';
 import { tournamentEntry } from './fakeProvider.ts';
 
@@ -499,5 +499,33 @@ describe('createAthleteProfiles', () => {
     const fake = createFakeDb();
     fake.failSelect({ code: '42501', message: 'leaked Ana' });
     await expect(createAthleteProfiles(fake.db).read(ATHLETE)).rejects.toThrow('Reading the athlete failed (42501)');
+  });
+});
+
+describe('createListingGate', () => {
+  const claimed_at = '2026-10-28T10:00:00.123456+00:00';
+  const claim = (fake: ReturnType<typeof createFakeDb>) => createListingGate(fake.db).claim({ athleteId: ATHLETE, userId: USER, year: 2026, intervalMs: 60_000 });
+
+  it('claims with bound parameters and keeps the instant as the database wrote it', async () => {
+    const fake = createFakeDb([{ data: { retry_at: null, claimed_at } }]);
+    expect(await claim(fake)).toEqual({ status: 'allowed', claimedAt: claimed_at });
+    expect(fake.calls).toEqual([{ fn: 'results_import_claim_listing', args: { athlete: ATHLETE, requested_by: USER, listing_year: 2026, min_interval: '60 seconds' } }]);
+  });
+
+  it('translates a retry instant to rate_limited and 42501 to not_authorized', async () => {
+    expect(await claim(createFakeDb([{ data: { retry_at: '2026-10-28T10:01:00+00:00', claimed_at: null } }]))).toEqual({ status: 'rate_limited', retryAt: '2026-10-28T10:01:00.000Z' });
+    expect(await claim(createFakeDb([{ error: { code: '42501' } }]))).toEqual({ status: 'not_authorized' });
+  });
+
+  it('throws on any other error or answer', async () => {
+    await expect(claim(createFakeDb([{ error: { code: '22023' } }]))).rejects.toThrow('Claiming the listing failed (22023)');
+    await expect(claim(createFakeDb([{ data: null }]))).rejects.toThrow('Claiming the listing failed');
+  });
+
+  it('releases with bound parameters', async () => {
+    const fake = createFakeDb([{ data: true }]);
+    expect(await createListingGate(fake.db).release({ userId: USER, year: 2026, claimedAt: claimed_at })).toBe(true);
+    expect(fake.calls).toEqual([{ fn: 'results_import_release_listing', args: { requested_by: USER, listing_year: 2026, claimed_at } }]);
+    await expect(createListingGate(createFakeDb([{ error: { code: 'XX000' } }]).db).release({ userId: USER, year: 2026, claimedAt: claimed_at })).rejects.toThrow('Releasing the listing failed (XX000)');
   });
 });

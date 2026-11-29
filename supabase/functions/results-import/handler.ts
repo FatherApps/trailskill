@@ -9,7 +9,7 @@ type Official = ReturnType<typeof createOfficialResultsActions>;
 export type HandlerDeps = {
   /** The id of the user whose JWT the request carries, or null. The user is never taken from the body. */
   authenticate: (request: Request) => Promise<string | null>;
-  service: Pick<Service, 'findCandidates' | 'confirmCandidate' | 'findInTournament' | 'refreshTournaments' | 'backfillTournaments'>;
+  service: Pick<Service, 'findCandidates' | 'confirmCandidate' | 'findInTournament' | 'refreshTournaments' | 'backfillTournaments' | 'liveTournaments'>;
   official: Pick<Official, 'status' | 'results' | 'import'>;
   /** Whether a bearer token is the operator's (the function's own service role key), compared in constant time. Only `backfill_tournaments` asks for it. */
   isOperatorToken: (token: string) => Promise<boolean>;
@@ -44,6 +44,8 @@ const respond = (status: number, body: unknown) => Response.json(body, { status 
 const refuse = (error: HandlerError) => respond(STATUS[error.code], { ok: false, error });
 const text = (value: unknown, maxLength: number) => (typeof value === 'string' && value.trim() !== '' && value.trim().length <= maxLength ? value.trim() : null);
 const id = (value: unknown) => (typeof value === 'string' && UUID.test(value) ? value : null);
+
+const fourFigures = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 1000 && value <= 9999 ? value : null);
 
 // Absent or null is "no organization"; anything else must be a uuid, or the whole request is refused (undefined).
 const optionalId = (value: unknown) => (value === undefined || value === null ? null : (id(value) ?? undefined));
@@ -90,6 +92,8 @@ type Action = (userId: string, body: Body) => Promise<Response> | Response;
  * `courseRequired: true` when no source says the pool length, and `confirm` then takes `course` (`SCM` or `LCM`, optional, the guardian's pick) and answers
  * the rows with it. A `course` that is not a pool is a bad request; an unavailable tournament may carry `reason` (`no_file`, `birth_date_required`).
  * `refresh_tournaments` fills that list from each platform, at most once a day each, and answers `{ refreshed, skipped }`.
+ * `liveTournaments` (`athleteId`, `year`, an integer of four figures) lists the tournaments of that year a platform publishes live, once a
+ * minute per user and year, for a user who may import that athlete's results; it saves none and answers `{ tournaments }`.
  * `backfill_tournaments` is the operator's: it does not ask who the user is but whether the bearer token is the function's own service role key
  * (401 without a bearer, 403 for any other token), and answers `{ probed, found, saved, next, stoppedBy? }` for `{ year, month }`.
  */
@@ -116,6 +120,11 @@ export function createHandler({ authenticate, service, official, isOperatorToken
       const [athleteId, target, identityNumber] = [id(body.athleteId), tournamentTarget(body), typedNumber(body.identityNumber)];
       if (!athleteId || !target || identityNumber === undefined) return refuse({ code: 'bad_request' });
       return answer(await service.findInTournament({ userId, athleteId, identityNumber, ...target }), (value) => value);
+    },
+    async liveTournaments(userId, body) {
+      const [athleteId, year] = [id(body.athleteId), fourFigures(body.year)];
+      if (!athleteId || year === null) return refuse({ code: 'bad_request' });
+      return answer(await service.liveTournaments({ userId, athleteId, year }), (value) => value);
     },
     // Any signed-in user may ask: it needs no athlete, and the service refreshes each platform at most once a day.
     async refresh_tournaments() {

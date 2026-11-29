@@ -1,7 +1,7 @@
 import { createProviderRegistry, type OrganizationData } from '../../../registry.ts';
 import { createResultsImport, type Claim, type QueryGate } from '../../../service.ts';
 import type { History } from '../parse.ts';
-import { createFakeCatalog } from '../../../__tests__/fakeProvider.ts';
+import { createFakeCatalog, createFakeListings } from '../../../__tests__/fakeProvider.ts';
 import { createHttpSource } from '../source.ts';
 import { createCoFecnaProvider, type Source } from '../provider.ts';
 
@@ -35,6 +35,7 @@ function setup(roster = NUMBERS.map((key) => ({ key, value: key, name: 'PEREZ AN
     organizationChain: async () => chain,
     pending: { put: async () => `pending-${++stored}`, take: async () => null },
     tournaments: createFakeCatalog().catalog,
+    listings: createFakeListings().gate,
     athletes: { read: async () => ({ firstName: 'Ana', lastName: 'Perez', birthDate: null, gender: null }) },
   });
   return { service, claims, releases };

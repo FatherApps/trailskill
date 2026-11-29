@@ -1,5 +1,5 @@
 import type { Candidate, CandidateQuery, NormalizedResult, ResultsProvider, TournamentAthlete, TournamentEntry, TournamentProvider } from '../port.ts';
-import type { TournamentCatalog } from '../service.ts';
+import type { ListingGate, TournamentCatalog } from '../service.ts';
 
 export type FakeCall =
   | { method: 'findCandidates'; argument: CandidateQuery }
@@ -53,6 +53,8 @@ type PlatformOptions = {
   failWith?: Error;
   /** Gives the platform a `probeTournaments`, answering whatever this returns (typed loosely, so a test can make it invalid). */
   probe?: (dateKeys: readonly string[]) => unknown;
+  /** Gives the platform a `liveTournaments`, answering whatever this returns. */
+  live?: (year: number) => Promise<unknown>;
 };
 
 /** A platform that has a tournament on `days` and is stopped (a 403, say) at `stopAt`: what `probeTournaments` answers, day by day. */
@@ -87,8 +89,9 @@ export function createFakePlatform(options: PlatformOptions = {}): TournamentPro
       probeCalls.push([...dateKeys]);
       return (await options.probe!(dateKeys)) as Awaited<ReturnType<NonNullable<TournamentProvider['probeTournaments']>>>;
     }),
+    liveTournaments: options.live && (async (year) => (await options.live!(year)) as Awaited<ReturnType<NonNullable<TournamentProvider['liveTournaments']>>>),
     setFailure: (error) => void (failWith = error),
-    accepts: options.accepts ?? ((url) => url.startsWith('https://games.example.test/')),
+    accepts:options.accepts ?? ((url) => url.startsWith('https://games.example.test/')),
     async listTournaments(years) {
       listCalls.push([...years]);
       if (failWith) throw failWith;
@@ -182,3 +185,21 @@ export const tournamentEntry = (dateKey: string, overrides: Partial<TournamentEn
   sourceUrl: `https://games.example.test/t/${dateKey}`,
   ...overrides,
 });
+
+/** The listing claims as the database keeps them (`results_import_claim_listing`, `_release_listing`): one per user and year per interval, deleted by its release. */
+export function createFakeListings(now: () => number = Date.now, authorized = true) {
+  const claimed = new Map<string, number>();
+  const gate: ListingGate = {
+    async claim({ userId, year, intervalMs }) {
+      if (!authorized) return { status: 'not_authorized' };
+      const previous = claimed.get(`${userId}|${year}`);
+      if (previous !== undefined && now() < previous + intervalMs) return { status: 'rate_limited', retryAt: new Date(previous + intervalMs).toISOString() };
+      claimed.set(`${userId}|${year}`, now());
+      return { status: 'allowed', claimedAt: String(now()) };
+    },
+    async release({ userId, year, claimedAt }) {
+      return claimed.get(`${userId}|${year}`) === Number(claimedAt) && claimed.delete(`${userId}|${year}`);
+    },
+  };
+  return { gate, held: () => [...claimed.keys()] };
+}

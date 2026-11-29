@@ -20,6 +20,7 @@ function setup(
     tournament?: Outcome<unknown>;
     refresh?: Outcome<unknown>;
     backfill?: Outcome<unknown> | Error;
+    live?: Outcome<unknown>;
     official?: ActionOutcome<unknown>;
   } = {},
 ) {
@@ -37,6 +38,10 @@ function setup(
         calls.push({ method: 'backfillTournaments', argument });
         if (options.backfill instanceof Error) throw options.backfill;
         return (options.backfill ?? { ok: true, value: { probed: 3, found: 1, saved: 1, next: null } }) as Awaited<ReturnType<Parameters<typeof createHandler>[0]['service']['backfillTournaments']>>;
+      },
+      async liveTournaments(argument) {
+        calls.push({ method: 'liveTournaments', argument });
+        return (options.live ?? { ok: true, value: { tournaments: [] } }) as Awaited<ReturnType<Parameters<typeof createHandler>[0]['service']['liveTournaments']>>;
       },
       async findCandidates(argument) {
         calls.push({ method: 'findCandidates', argument });
@@ -478,5 +483,44 @@ describe('backfill_tournaments', () => {
     const s = setup({ userId: null });
     expect((await s.post(searchBody, asOperator())).status).toBe(401);
     expect(s.calls).toEqual([]);
+  });
+});
+
+describe('the liveTournaments action', () => {
+  const body = { action: 'liveTournaments', athleteId: ATHLETE, year: 2026 };
+
+  it('asks the service with the user of the token and answers the list', async () => {
+    const value = { tournaments: [{ year: 2026, folder: '001', name: 'COPA INVENTADA', startDate: '2026-03-01', endDate: '2026-03-02', sourceUrl: 'https://example.test/2026/001/' }] };
+    const s = setup({ live: { ok: true, value } });
+    const response = await s.post({ ...body, userId: 'someone-else' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, value });
+    expect(s.calls).toEqual([{ method: 'liveTournaments', argument: { userId: USER, athleteId: ATHLETE, year: 2026 } }]);
+  });
+
+  it.each([
+    ['no athlete', { ...body, athleteId: undefined }],
+    ['an athlete id that is not a uuid', { ...body, athleteId: 'athlete-1' }],
+    ['no year', { ...body, year: undefined }],
+    ['a year as text', { ...body, year: '2026' }],
+    ['a year that is not an integer', { ...body, year: 2026.5 }],
+    ['a year of three figures', { ...body, year: 999 }],
+    ['a year of five figures', { ...body, year: 10000 }],
+    ['a negative year', { ...body, year: -2026 }],
+  ])('is a bad request with %s, and asks nothing', async (_case, request) => {
+    const s = setup();
+    expect((await s.post(request)).status).toBe(400);
+    expect(s.calls).toEqual([]);
+  });
+
+  it.each([
+    [{ code: 'not_authorized' }, 403],
+    [{ code: 'rate_limited', retryAt: '2026-10-28T10:01:00.000Z' }, 429],
+    [{ code: 'unavailable' }, 502],
+    [{ code: 'no_provider' }, 404],
+  ] as const)('answers the refusal %j', async (error, status) => {
+    const response = await setup({ live: { ok: false, error } }).post(body);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ ok: false, error });
   });
 });
