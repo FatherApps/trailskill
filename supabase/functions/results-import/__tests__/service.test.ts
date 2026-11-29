@@ -190,6 +190,10 @@ function setup(
     platformOptions?: Parameters<typeof createFakePlatform>[0];
     withProvider?: boolean;
     withPlatform?: boolean;
+    /** A second results platform, held by its own organization. */
+    secondPlatform?: Parameters<typeof createFakePlatform>[0];
+    /** The platform organization hangs from the federation. */
+    platformUnderFederation?: boolean;
     /** What the server reads of the athlete (name, birth date, gender); `null` is no such athlete. */
     athlete?: { firstName: string; lastName: string; birthDate: string | null; gender: 'F' | 'M' | null } | null;
   } = {},
@@ -202,9 +206,11 @@ function setup(
   const confirmations = createFakeConfirmations(({ athleteId, userId, organizationId }) => fakeGate.confirmed(athleteId, userId, providerOfOrganization(organizationId)));
   const organizations = (federation: boolean, platformOrganization: boolean) => [
     ...(federation ? [chain[0]] : federationOnly),
-    ...(platformOrganization ? [chain[1]] : []),
+    ...(platformOrganization ? [{ ...chain[1], parentId: options.platformUnderFederation ? ORG : null }] : []),
   ];
   let data = organizations(options.withProvider !== false, options.withPlatform !== false);
+  const second = options.secondPlatform && createFakePlatform(options.secondPlatform);
+  if (second) data = [...data, { ...chain[1], id: 'second-platform', provider: second.key }];
   let clock = Date.parse('2026-10-28T10:00:00Z');
   const pending = createFakePending(() => clock);
   const catalog = createFakeCatalog(() => clock);
@@ -212,7 +218,7 @@ function setup(
   const listings = createFakeListings(() => clock, options.authorized ?? true);
   const service = createResultsImport({
     listings: listings.gate,
-    registry: createProviderRegistry([provider], [platform]),
+    registry: createProviderRegistry([provider], second ? [platform, second] : [platform]),
     gate: fakeGate.gate,
     identityNumbers,
     confirmations,
@@ -1384,6 +1390,12 @@ describe('refreshTournaments', () => {
     expect(s.catalog.rows()).toEqual([]);
   });
 
+  it('is unavailable when the only platform with a list fails, whatever a platform that keeps no catalog answers', async () => {
+    const s = setup({ platformOptions: listing, secondPlatform: { key: 'zz-live' } });
+    s.platform.setFailure(new ProviderUnavailableError());
+    expect(await s.service.refreshTournaments()).toEqual(unavailable);
+  });
+
   it('does nothing when no organization holds a platform', async () => {
     const s = setup({ withPlatform: false, platformOptions: listing });
     expect(await s.service.refreshTournaments()).toEqual({ ok: true, value: { refreshed: 0, skipped: 0 } });
@@ -1920,5 +1932,16 @@ describe('liveTournaments', () => {
     const s = setup();
     expect(await s.service.liveTournaments({ userId: USER, athleteId: ATHLETE, year: 2026 })).toEqual({ ok: false, error: { code: 'no_provider' } });
     expect(s.listings.held()).toEqual([]);
+  });
+});
+
+describe('a platform organization under a federation', () => {
+  it('confirms a person of that platform with the platform, not with the federation above it', async () => {
+    const search = { found: true, athlete: { name: 'Ana Perez', club: 'ABC' }, results: [{ ...validResult, sourceResultKey: '20260314|meet|1|F' }], matchedBy: 'name_and_birth_date' };
+    const s = setup({ platformUnderFederation: true, platformOptions: { search } });
+    const found = await s.service.findInTournament({ userId: USER, athleteId: ATHLETE, identityNumber: null, url: 'https://games.example.test/t' });
+    if (!found.ok || !found.value.candidate) throw new Error('No candidate');
+    const confirmed = await s.service.confirmCandidate({ userId: USER, athleteId: ATHLETE, organizationId: PLATFORM_ORG, candidateId: found.value.candidate.id });
+    expect(confirmed).toMatchObject({ ok: true, value: { results: [{ hundredths: validResult.hundredths }] } });
   });
 });
