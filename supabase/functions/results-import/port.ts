@@ -93,6 +93,9 @@ export type TournamentEntry = {
   sourceUrl: string;
 };
 
+/** A tournament a platform publishes live, one folder of its site: no personal data. Dates are `YYYY-MM-DD`. */
+export type LiveTournament = { year: number; folder: string; name: string; startDate: string; endDate: string; sourceUrl: string };
+
 /** A results platform: the person picks a tournament from its list, or pastes its address, and the adapter reads that tournament only, by identity number or, in a PDF, by name and birth date. */
 export interface TournamentProvider {
   /** '<country>-<platform>', lower case, the organization's ISO country code first. */
@@ -108,6 +111,8 @@ export interface TournamentProvider {
    * `stoppedBy`, it is not counted, and no later day is asked.
    */
   probeTournaments?(dateKeys: readonly string[]): Promise<{ probed: number; found: number; entries: TournamentEntry[]; stoppedBy?: string }>;
+  /** Optional: the tournaments of a year the platform publishes live, newest first, read when asked and saved nowhere. Anything it cannot read in full throws `ProviderUnavailableError`, never a partial list. */
+  liveTournaments?(year: number): Promise<LiveTournament[]>;
   lookup(url: string, athlete: TournamentAthlete): Promise<TournamentSearch>;
   /** The same lookup for a tournament of the list, by its year and key. */
   lookup(year: number, dateKey: string, athlete: TournamentAthlete): Promise<TournamentSearch>;
