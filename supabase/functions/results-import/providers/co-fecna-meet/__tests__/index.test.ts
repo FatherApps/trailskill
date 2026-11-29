@@ -76,11 +76,17 @@ describe('liveTournaments', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(5);
   });
 
-  it('never asks past folder 200', async () => {
+  it('never asks past folder 200, and a list the cap cuts is unavailable', async () => {
     const fetchImpl = jest.fn(async (_url: string, _init?: RequestInit) => page());
-    await expect(walk(fetchImpl)).resolves.toHaveLength(200);
+    await expect(walk(fetchImpl)).rejects.toThrow(ProviderUnavailableError);
     expect(fetchImpl).toHaveBeenCalledTimes(200);
     expect(fetchImpl.mock.calls[199][0]).toBe(`https://${HOST}/2026/200/evtindex.htm`);
+  });
+
+  it('is complete when the fifth gap in a row is folder 200', async () => {
+    const fetchImpl = jest.fn(async (url: string, _init?: RequestInit) => (Number(url.split('/')[4]) <= 195 ? page() : status(404)));
+    await expect(walk(fetchImpl)).resolves.toHaveLength(195);
+    expect(fetchImpl).toHaveBeenCalledTimes(200);
   });
 
   it('asks one folder at a time and never follows a redirect', async () => {

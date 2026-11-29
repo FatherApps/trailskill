@@ -1,4 +1,4 @@
-import { NoFileError, type LiveTournament } from '../../port.ts';
+import { NoFileError, ProviderUnavailableError, type LiveTournament } from '../../port.ts';
 import { fetchBounded } from '../co-colombiaacuatica/lookup.ts';
 import { parseEventIndex } from './evtindex.ts';
 
@@ -20,13 +20,16 @@ type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 /**
  * The tournaments of a year, newest first: `/<year>/001/evtindex.htm` onwards, one request at a time, each with the rules of
  * `fetchBounded` (no redirects, a size limit, a deadline). A 404 is a gap; `MAX_GAPS` in a row end the walk. Any other answer,
- * or an index that cannot be read, makes the whole list unavailable: a partial list would look complete. Nothing is cached or logged.
+ * an index that cannot be read, or `MAX_FOLDERS` read without that end, makes the whole list unavailable: a partial list would
+ * look complete. Nothing is cached or logged.
  */
 export function createFolderWalk(fetchImpl: FetchImpl = fetch) {
   // shortcut: no deadline for the whole walk (each request has its own); add one if a year grows past a few dozen folders.
   return async function liveTournaments(year: number): Promise<LiveTournament[]> {
     const found: LiveTournament[] = [];
-    for (let number = 1, gaps = 0; number <= MAX_FOLDERS && gaps < MAX_GAPS; number += 1) {
+    let gaps = 0;
+    for (let number = 1; gaps < MAX_GAPS; number += 1) {
+      if (number > MAX_FOLDERS) throw new ProviderUnavailableError('The year has more folders than the walk reads');
       const folder = String(number).padStart(3, '0');
       const sourceUrl = `https://${HOST}/${year}/${folder}/`;
       let page: Uint8Array;
