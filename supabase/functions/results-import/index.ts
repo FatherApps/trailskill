@@ -10,6 +10,7 @@ import {
   createConfirmations,
   createIdentityNumbers,
   createImportRecorder,
+  createListingGate,
   createOrganizationChain,
   createPendingStore,
   createQueryGate,
@@ -55,6 +56,7 @@ const service = createResultsImport({
   pending,
   tournaments: createTournamentCatalog(db),
   athletes: createAthleteProfiles(db),
+  listings: createListingGate(db),
 });
 const official = createOfficialResultsActions({
   service,

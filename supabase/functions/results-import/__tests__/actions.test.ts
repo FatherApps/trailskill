@@ -7,7 +7,7 @@ import {
   PENDING_TTL_MS,
   type ImportRecorder,
 } from '../actions.ts';
-import { createFakeCatalog, createFakeProvider } from './fakeProvider.ts';
+import { createFakeCatalog, createFakeListings, createFakeProvider } from './fakeProvider.ts';
 
 const ORG = 'fed';
 const ATHLETE = 'athlete-1';
@@ -104,6 +104,7 @@ function setup(
     organizationChain: async () => chain,
     pending,
     tournaments: createFakeCatalog().catalog,
+    listings: createFakeListings().gate,
     athletes: { read: async () => ({ firstName: 'Ana', lastName: 'Perez', birthDate: null, gender: null }) },
   });
   const recorded: Parameters<ImportRecorder['record']>[0][] = [];

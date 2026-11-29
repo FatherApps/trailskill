@@ -4,6 +4,7 @@ import {
   CANDIDATE_TTL_MS,
   createResultsImport,
   InvalidSourceKeyError,
+  LISTING_INTERVAL_MS,
   NotAuthorizedError,
   OrphanedConfirmationError,
   QUERY_INTERVAL_MS,
@@ -15,7 +16,7 @@ import {
   type PendingStore,
   type QueryGate,
 } from '../service.ts';
-import { createFakeCatalog, createFakePlatform, createFakeProvider, probing, TOURNAMENT_URL, tournamentEntry } from './fakeProvider.ts';
+import { createFakeCatalog, createFakeListings, createFakePlatform, createFakeProvider, probing, TOURNAMENT_URL, tournamentEntry } from './fakeProvider.ts';
 
 const ORG = 'fed';
 const ATHLETE = 'athlete-1';
@@ -208,7 +209,9 @@ function setup(
   const pending = createFakePending(() => clock);
   const catalog = createFakeCatalog(() => clock);
   const athleteReads: string[] = [];
+  const listings = createFakeListings(() => clock, options.authorized ?? true);
   const service = createResultsImport({
+    listings: listings.gate,
     registry: createProviderRegistry([provider], [platform]),
     gate: fakeGate.gate,
     identityNumbers,
@@ -225,6 +228,7 @@ function setup(
     now: () => clock,
   });
   return {
+    listings,
     athleteReads,
     catalog,
     provider,
@@ -1845,5 +1849,76 @@ describe('a tournament read from its PDF', () => {
       expect(await s.service.confirmCandidate({ userId: USER, athleteId: ATHLETE, organizationId: ORG, candidateId: candidate.id, course: 'SCM' })).toEqual({ ok: true, value: undefined });
       expect(s.catalog.courseCalls).toEqual([]);
     });
+  });
+});
+
+describe('liveTournaments', () => {
+  const tournament = { year: 2026, folder: '001', name: 'COPA INVENTADA', startDate: '2026-03-01', endDate: '2026-03-02', sourceUrl: 'https://live.example.test/2026/001/' };
+  const later = { ...tournament, folder: '002', name: 'FESTIVAL FICTICIO', startDate: '2026-05-07', endDate: '2026-05-09', sourceUrl: 'https://live.example.test/2026/002/' };
+  const live = (walk: (year: number) => Promise<unknown>, authorized = true) => {
+    const asked: number[] = [];
+    const s = setup({ authorized, platformOptions: { live: (year) => (asked.push(year), walk(year)) } });
+    return { ...s, asked, list: (year = 2026, userId = USER) => s.service.liveTournaments({ userId, athleteId: ATHLETE, year }) };
+  };
+
+  it('lists the year in the order of the source, with only the declared fields', async () => {
+    const s = live(async () => [{ ...later, birthDate: '2012-01-01' }, tournament]);
+    expect(await s.list()).toEqual({ ok: true, value: { tournaments: [later, tournament] } });
+    expect(s.asked).toEqual([2026]);
+    expect(s.catalog.rows()).toEqual([]);
+  });
+
+  it('asks nothing of a user who may not import, and takes no claim', async () => {
+    const s = live(async () => [tournament], false);
+    expect(await s.list()).toEqual({ ok: false, error: { code: 'not_authorized' } });
+    expect(s.asked).toEqual([]);
+    expect(s.listings.held()).toEqual([]);
+  });
+
+  it('allows one listing per user and year a minute', async () => {
+    const s = live(async (year) => [{ ...tournament, year }]);
+    await s.list();
+    s.advanceClock(LISTING_INTERVAL_MS - 1);
+    expect(await s.list()).toEqual({ ok: false, error: { code: 'rate_limited', retryAt: '2026-10-28T10:01:00.000Z' } });
+    expect(s.asked).toEqual([2026]);
+    expect((await s.list(2025)).ok).toBe(true);
+    expect((await s.list(2026, 'user-2')).ok).toBe(true);
+    s.advanceClock(1);
+    expect((await s.list()).ok).toBe(true);
+    expect(s.asked).toEqual([2026, 2025, 2026, 2026]);
+    expect(LISTING_INTERVAL_MS).toBe(60_000);
+  });
+
+  it('gives the claim back when the source does not answer', async () => {
+    let down = true;
+    const s = live(async () => {
+      if (down) throw new SourceUnreachableError();
+      return [tournament];
+    });
+    expect(await s.list()).toEqual(unavailable);
+    down = false;
+    expect((await s.list()).ok).toBe(true);
+  });
+
+  it.each([
+    ['the source answers something unusable', async () => Promise.reject(new ProviderUnavailableError())],
+    ['the adapter fails', async () => Promise.reject(new Error('boom'))],
+    ['the list is not a list', async () => null],
+    ['a tournament has another year', async () => [{ ...tournament, year: 2025 }]],
+    ['a tournament has no name', async () => [{ ...tournament, name: '' }]],
+    ['a tournament has a day that does not exist', async () => [{ ...tournament, startDate: '2026-02-30' }]],
+    ['a tournament has no end', async () => [{ ...tournament, endDate: null }]],
+    ['a tournament has no address', async () => [tournament, { ...later, sourceUrl: '' }]],
+    ['a tournament has no folder', async () => [{ ...tournament, folder: 1 }]],
+  ])('is unavailable and keeps the claim spent when %s', async (_case, walk) => {
+    const s = live(walk);
+    expect(await s.list()).toEqual(unavailable);
+    expect(await s.list()).toMatchObject({ error: { code: 'rate_limited' } });
+  });
+
+  it('answers no_provider, with no claim, when no registered platform lists live', async () => {
+    const s = setup();
+    expect(await s.service.liveTournaments({ userId: USER, athleteId: ATHLETE, year: 2026 })).toEqual({ ok: false, error: { code: 'no_provider' } });
+    expect(s.listings.held()).toEqual([]);
   });
 });

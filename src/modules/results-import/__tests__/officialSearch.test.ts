@@ -234,6 +234,29 @@ describe('tournament by tournamentKey', () => {
   });
 });
 
+describe('liveTournaments', () => {
+  const tournaments = [{ year: 2026, folder: '001', name: 'COPA INVENTADA', startDate: '2026-03-01', endDate: '2026-03-02', sourceUrl: 'https://example.test/2026/001/' }];
+
+  it('asks with the athlete and the year, and answers the list', async () => {
+    const { client, calls } = clientReplying({ data: { ok: true, value: { tournaments } } });
+    expect(await createSupabaseOfficialSearchRepository(client).liveTournaments('athlete-1', 2026)).toEqual({ ok: true, value: tournaments });
+    expect(calls).toEqual([{ name: 'results-import', body: { action: 'liveTournaments', athleteId: 'athlete-1', year: 2026 } }]);
+  });
+
+  it.each([[{ code: 'unavailable' }], [{ code: 'rate_limited', retryAt: '2026-10-28T10:01:00.000Z' }], [{ code: 'not_authorized' }]])('translates the refusal %j', async (error) => {
+    const { client } = clientReplying(refusal({ ok: false, error }));
+    expect(await createSupabaseOfficialSearchRepository(client).liveTournaments('athlete-1', 2026)).toEqual({ ok: false, error });
+  });
+
+  it('is asked the same way through the fake', async () => {
+    const fake = createInMemoryOfficialSearchRepository({ liveTournaments: tournaments });
+    expect(await fake.liveTournaments('athlete-1', 2026)).toEqual({ ok: true, value: tournaments });
+    expect(fake.listings).toEqual([{ athleteId: 'athlete-1', year: 2026 }]);
+    const failing = createInMemoryOfficialSearchRepository({ liveTournamentsFailure: { code: 'unavailable' } });
+    expect(await failing.liveTournaments('athlete-1', 2026)).toEqual({ ok: false, error: { code: 'unavailable' } });
+  });
+});
+
 describe('refreshTournaments', () => {
   it('sends the refresh_tournaments action and nothing else', async () => {
     const { client, calls } = clientReplying({ data: { ok: true, value: { refreshed: 1, skipped: 0 } } });
