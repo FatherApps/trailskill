@@ -153,6 +153,15 @@ begin
         continue;
       end if;
 
+      -- Whatever happens to this result now, an older change waiting under its
+      -- key is stale: accepting it later would store the swim twice.
+      update public.imported_result_changes c
+        set status = 'replaced', resolved_at = clock_timestamp()
+        where c.athlete_id = record_imported_results.athlete
+          and c.status = 'pending'
+          and c.source_result_key = v_key
+          and exists (select 1 from public.results_imports i where i.id = c.import_id and i.provider = src_provider);
+
       -- The current rows of the other kind of source for the same swim.
       select count(*),
              (array_agg(r.id))[1],
@@ -192,13 +201,7 @@ begin
         end if;
         update public.imported_result_changes c
           set status = 'replaced', resolved_at = clock_timestamp()
-          where c.athlete_id = record_imported_results.athlete
-            and c.status = 'pending'
-            and (
-              c.imported_result_id = only_candidate
-              or (c.source_result_key = v_key
-                  and exists (select 1 from public.results_imports i where i.id = c.import_id and i.provider = src_provider))
-            );
+          where c.imported_result_id = only_candidate and c.status = 'pending';
         insert into public.imported_result_changes
           (imported_result_id, athlete_id, import_id, source_result_key,
            stroke, distance, pool, hundredths, swum_on, competition)
@@ -218,13 +221,6 @@ begin
       get diagnostics affected = row_count;
       if affected = 1 then
         inserted_count := inserted_count + 1;
-        -- It has its own row now: a pending change under its key would store it twice.
-        update public.imported_result_changes c
-          set status = 'replaced', resolved_at = clock_timestamp()
-          where c.athlete_id = record_imported_results.athlete
-            and c.status = 'pending'
-            and c.source_result_key = v_key
-            and exists (select 1 from public.results_imports i where i.id = c.import_id and i.provider = src_provider);
       else
         duplicate_count := duplicate_count + 1;
       end if;

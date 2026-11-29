@@ -7,7 +7,7 @@
 -- data here are synthetic.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(46);
 
 insert into auth.users (id, email) values
   ('14890000-0000-4000-8000-0000000000a1', 'preliminary-guardian@example.test');
@@ -199,6 +199,30 @@ select is(
   (select status from public.imported_result_changes where id = current_setting('app.change')::uuid),
   'replaced',
   'and one result never waits on two rows');
+
+-- A correction that pairs by equal time retires the change the key was waiting on.
+select pg_temp.imp(1, pg_temp.res('p-17', '2026-09-17', 4000));
+select pg_temp.imp(1, pg_temp.res('p-18', '2026-09-18', 3990));
+select pg_temp.imp(2, pg_temp.res('o-17', '2026-09-17', 3990));
+select set_config('app.change', pg_temp.pending('2026-09-17')::text, true);
+select pg_temp.imp(2, pg_temp.res('o-17', '2026-09-18', 3990));
+select is(
+  (select status from public.imported_result_changes where id = current_setting('app.change')::uuid),
+  'replaced',
+  'moved onto an equal time of another row, the old change is retired');
+select pg_temp.imp(1, pg_temp.res('p-19', '2026-09-19', 4000));
+select pg_temp.imp(2, pg_temp.res('o-19', '2026-09-19', 3990));
+select set_config('app.change', pg_temp.pending('2026-09-19')::text, true);
+select pg_temp.imp(2, pg_temp.res('o-19', '2026-09-19', 4000));
+select is(
+  (select status from public.imported_result_changes where id = current_setting('app.change')::uuid),
+  'replaced',
+  'and so is it when the result goes back to the preliminary time');
+select pg_temp.imp(1, pg_temp.res('p-20', '2026-09-20', 4000));
+select is(
+  pg_temp.imp(2, pg_temp.res('o-20a', '2026-09-20', 4000), pg_temp.res('o-20b', '2026-09-20', 4000)),
+  pg_temp.counts(1, 1, 0),
+  'a candidate pairs with one row only');
 
 -- 9. Two non-preliminary providers, and two preliminary ones: as before.
 select pg_temp.imp(2, pg_temp.res('o-10', '2026-09-10', 4100));
