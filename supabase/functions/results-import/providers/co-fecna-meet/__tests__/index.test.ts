@@ -199,9 +199,14 @@ describe('parseEventIndex', () => {
       endDate: '2026-03-12',
       events: [
         { page: '260301F001.htm', label: '#1 Women 14 400 IM' },
+        { page: '260301P002.htm', label: '#2 Men 15 100 Free Prelims' },
         { page: '260302F002.htm', label: '#2 Men 21&O 100 Free' },
       ],
     });
+  });
+
+  it('reads the one date of a one-day tournament, under the title', () => {
+    expect(parseEventIndex(indexPage('COPA INVENTADA', '1/03/2026'))).toMatchObject({ startDate: '2026-03-01', endDate: '2026-03-01' });
   });
 
   it('accepts a tournament with no events yet', () => {
