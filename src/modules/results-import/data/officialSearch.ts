@@ -40,6 +40,9 @@ export type TournamentCandidate = {
   courseRequired?: true;
 };
 
+/** A tournament a source publishes live, as the server lists it; dates are `YYYY-MM-DD`. It is not saved anywhere. */
+export type LiveTournament = { year: number; folder: string; name: string; startDate: string; endDate: string; sourceUrl: string };
+
 /** A result the server offers once the tournament was confirmed; importing it is a separate call that names these ids. */
 export type TournamentResult = FoundResult;
 
@@ -75,6 +78,8 @@ export interface OfficialSearchRepository {
    * `course` is the pool length the guardian picked, sent only for a candidate that asked for it (`courseRequired`).
    */
   confirmTournament(input: { athleteId: string; organizationId: string; candidateId: string; course?: PoolCode }): Promise<SearchOutcome<TournamentResult[]>>;
+  /** Online only. The tournaments of a year (four figures) the live source has, newest first. Spends the server's limit of one listing per year a minute. */
+  liveTournaments(athleteId: string, year: number): Promise<SearchOutcome<LiveTournament[]>>;
 }
 
 export interface ImportSourcesRepository {
@@ -127,6 +132,7 @@ export function createSupabaseOfficialSearchRepository(client: FunctionsClient =
           ),
     confirmTournament: ({ athleteId, organizationId, candidateId, course }) =>
       call(client, { action: 'confirm', athleteId, organizationId, candidateId, ...(course ? { course } : {}) }, (value) => (value as { results?: TournamentResult[] } | null)?.results ?? []),
+    liveTournaments: (athleteId, year) => call(client, { action: 'liveTournaments', athleteId, year }, (value) => (value as { tournaments: LiveTournament[] }).tournaments),
   };
 }
 
@@ -168,12 +174,16 @@ export function createInMemoryOfficialSearchRepository(options: {
   tournamentFailure?: SearchFailure;
   tournamentResults?: TournamentResult[];
   confirmTournamentFailure?: SearchFailure;
+  liveTournaments?: LiveTournament[];
+  liveTournamentsFailure?: SearchFailure;
 } = {}) {
   const searches: { athleteId: string; organizationId: string; firstName: string; lastName: string }[] = [];
   const confirmed: { athleteId: string; organizationId: string; candidateId: string }[] = [];
   const tournaments: TournamentTarget[] = [];
   const tournamentConfirmed: { athleteId: string; organizationId: string; candidateId: string; course?: PoolCode }[] = [];
+  const listings: { athleteId: string; year: number }[] = [];
   return {
+    listings,
     searches,
     confirmed,
     tournaments,
@@ -196,5 +206,9 @@ export function createInMemoryOfficialSearchRepository(options: {
       tournamentConfirmed.push(input);
       return options.confirmTournamentFailure ? { ok: false, error: options.confirmTournamentFailure } : { ok: true, value: options.tournamentResults ?? [] };
     },
-  } satisfies OfficialSearchRepository & { searches: unknown[]; confirmed: unknown[]; tournaments: unknown[]; tournamentConfirmed: unknown[] };
+    async liveTournaments(athleteId, year) {
+      listings.push({ athleteId, year });
+      return options.liveTournamentsFailure ? { ok: false, error: options.liveTournamentsFailure } : { ok: true, value: options.liveTournaments ?? [] };
+    },
+  } satisfies OfficialSearchRepository & { searches: unknown[]; confirmed: unknown[]; tournaments: unknown[]; tournamentConfirmed: unknown[]; listings: unknown[] };
 }
