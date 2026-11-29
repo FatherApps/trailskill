@@ -70,7 +70,7 @@ export type TournamentSearch =
   | { found: false }
   | { found: true; athlete: { name: string; club: string | null }; results: TournamentResult[]; matchedBy?: MatchedBy; course?: PoolCode | null };
 
-/** The tournament has no Lenex file and the athlete has no birth date to look them up by in its PDF. Nothing can be asked until a guardian saves it. */
+/** The tournament has no identity numbers (a PDF, or a live page) and the athlete has no birth date to look them up by. Nothing can be asked until a guardian saves it. */
 export class BirthDateRequiredError extends ProviderUnavailableError {
   constructor() {
     super('The athlete has no birth date to find them in the tournament PDF');
