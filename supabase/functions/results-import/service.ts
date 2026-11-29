@@ -326,7 +326,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
 
   // What a pasted address or the key of a listed tournament picks: the platform, its organization, and how to ask it about one number.
   // `course` is the pool length the catalog holds for a tournament of the list (a pasted address names none).
-  type Found = { provider: TournamentProvider; organizationId: string; course: PoolCode | null; lookup: (athlete: TournamentAthlete) => Promise<TournamentSearch> };
+  // `tournament` is the year and key of a tournament of the list: only such a tournament can be asked of another platform (a pasted address is the platform's own).
+type Found = { provider: TournamentProvider; organizationId: string; course: PoolCode | null; tournament?: { year: number; dateKey: string }; lookup: (athlete: TournamentAthlete) => Promise<TournamentSearch> };
   const resolveUrl = (organizations: OrganizationData[], url: string): Found | null => {
     const resolved = registry.resolveUrl(organizations, url);
     return resolved && { ...resolved, course: null, lookup: (athlete) => resolved.provider.lookup(url, athlete) };
@@ -338,7 +339,7 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
     if (held.length !== 1) return null;
     const [{ organizationId, year, course }] = held;
     const provider = registry.platformFor(organizations, organizationId);
-    return provider && { provider, organizationId, course, lookup: (athlete) => provider.lookup(year, dateKey, athlete) };
+    return provider && { provider, organizationId, course, tournament: { year, dateKey }, lookup: (athlete) => provider.lookup(year, dateKey, athlete) };
   };
 
   // Returns the claim taken or the reason it was refused. The window is the athlete's with this provider only.
@@ -437,7 +438,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
     async refreshTournaments(): Promise<Outcome<{ refreshed: number; skipped: number }>> {
       const year = new Date(now()).getUTCFullYear();
       const years = Array.from({ length: year - FIRST_CATALOG_YEAR + 1 }, (_, index) => FIRST_CATALOG_YEAR + index);
-      let [refreshed, skipped, failed] = [0, 0, 0];
+      // `empty` counts the refreshed lists with nothing in them: a platform that keeps no catalog must not hide that another one failed.
+      let [refreshed, skipped, failed, empty] = [0, 0, 0, 0];
       for (const { provider, organizationId } of registry.platformOrganizations(await organizationChain())) {
         const claimed = await tournaments.claim({ organizationId, intervalMs: TOURNAMENT_REFRESH_INTERVAL_MS });
         if (claimed.status === 'fresh') {
@@ -470,12 +472,13 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
           throw error;
         }
         refreshed += 1;
+        if (listed.length === 0) empty += 1;
         // The list lags: the last 7 days (up to today) that it and the catalog lack are asked of the platform. What this finds is a bonus: a stop,
         // a failure or an answer that is not valid leaves the refresh as it is, and the list overwrites a day the probe completed.
         const recent = Array.from({ length: 7 }, (_, index) => dateKeyOf(now() - (6 - index) * 24 * 60 * 60 * 1000));
         await probeDays(provider, organizationId, recent).catch(() => undefined);
       }
-      return refreshed === 0 && failed > 0 ? UNAVAILABLE : { ok: true, value: { refreshed, skipped } };
+      return refreshed === empty && failed > 0 ? UNAVAILABLE : { ok: true, value: { refreshed, skipped } };
     },
 
     // The tournaments of a year a platform publishes live, for the registered platform that lists them (exactly one, never a guess). Asked
@@ -556,7 +559,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
     > {
       const resolved = target.tournamentKey === undefined ? resolveUrl(await organizationChain(), target.url) : await resolveKey(await organizationChain(), target.tournamentKey);
       if (!resolved) return fail({ code: 'no_provider' });
-      const { provider, organizationId, lookup, course: catalogCourse } = resolved;
+      let { provider, organizationId } = resolved;
+      const { lookup, course: catalogCourse, tournament } = resolved;
       const who = { userId, athleteId, organizationId };
       const claimed = await claim(who, provider.key);
       if ('denied' in claimed) return fail(claimed.denied);
@@ -567,18 +571,39 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
       // Read only now, after the gate confirmed access: the athlete's name and birth date go to the adapter and nowhere else.
       const profile = await athletes.read(athleteId);
       if (profile === null) return UNAVAILABLE;
-      let reason: 'no_file' | 'birth_date_required' | undefined;
-      const outcome = await query(
-        who,
-        provider.key,
-        claimed.claimedAt,
-        () =>
-          lookup({ identityNumber: number, name: { firstName: profile.firstName, lastName: profile.lastName }, birthDate: profile.birthDate, gender: profile.gender }).catch((error) => {
-            reason = error instanceof NoFileError ? 'no_file' : error instanceof BirthDateRequiredError ? 'birth_date_required' : undefined;
-            throw error;
-          }),
-        cleanSearch,
-      );
+      const asked = { identityNumber: number, name: { firstName: profile.firstName, lastName: profile.lastName }, birthDate: profile.birthDate, gender: profile.gender };
+      // One platform asked under its own claim. `reason` is why the adapter had nothing to give, when it said so.
+      const askPlatform = async (key: string, claimedAt: string, call: (athlete: TournamentAthlete) => Promise<TournamentSearch>) => {
+        let reason: 'no_file' | 'birth_date_required' | undefined;
+        const answer = await query(
+          who,
+          key,
+          claimedAt,
+          () =>
+            call(asked).catch((error) => {
+              reason = error instanceof NoFileError ? 'no_file' : error instanceof BirthDateRequiredError ? 'birth_date_required' : undefined;
+              throw error;
+            }),
+          cleanSearch,
+        );
+        return { answer, reason };
+      };
+      let { answer: outcome, reason } = await askPlatform(provider.key, claimed.claimedAt, lookup);
+      // The catalog's platform has no file for a tournament of the list: the other platforms of the same country may hold it live. Each has its
+      // own claim, and one that is limited or finds nothing never stops the next. The rows are kept under the organization of the one that found the athlete.
+      if (!outcome.ok && reason === 'no_file' && tournament) {
+        const country = provider.key.split('-')[0];
+        const others = registry.platformOrganizations(await organizationChain()).filter((other) => other.organizationId !== organizationId && other.provider.key.split('-')[0] === country);
+        for (const other of others) {
+          const otherClaim = await claim(who, other.provider.key);
+          if ('denied' in otherClaim) continue;
+          const { answer } = await askPlatform(other.provider.key, otherClaim.claimedAt, (athlete) => other.provider.lookup(tournament.year, tournament.dateKey, athlete));
+          if (!answer.ok || !answer.value.found) continue;
+          ({ provider, organizationId } = other);
+          outcome = answer;
+          break;
+        }
+      }
       if (!outcome.ok) return reason ? fail({ code: 'unavailable', reason }) : outcome;
       const search = outcome.value;
       if (!search.found) return { ok: true, value: { organizationId, candidate: null } };
@@ -633,7 +658,8 @@ export function createResultsImport({ registry, gate, identityNumbers, confirmat
         // a federation's, or the platform's when the organization is a results platform.
         if (taken.organizationId !== organizationId) return fail({ code: 'unknown_id' });
         const organizations = await organizationChain(organizationId);
-        const provider = registry.resolve(organizations, organizationId) ?? registry.platformFor(organizations, organizationId);
+        // The platform first: a platform organization may hang from a federation, whose adapter `resolve` would find by walking up.
+        const provider = registry.platformFor(organizations, organizationId) ?? registry.resolve(organizations, organizationId);
         if (!provider) return fail({ code: 'no_provider' });
         if (taken.provider !== provider.key) return fail({ code: 'unknown_id' });
 

@@ -62,7 +62,7 @@ const isTimed = (cell: string) => TIME.test(cell) || STATUS.test(cell);
 
 const UNREADABLE = 'A row of the tournament PDF is not in the shape this reader knows';
 
-function hundredthsOf(cell: string): number | null {
+export function hundredthsOf(cell: string): number | null {
   const match = TIME.exec(cell);
   if (!match) return null;
   const [minutes, seconds, cents] = [Number(match[1] ?? 0), Number(match[2]), Number(match[3])];

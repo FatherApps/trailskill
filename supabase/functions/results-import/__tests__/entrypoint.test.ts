@@ -9,10 +9,11 @@ import { createProviderRegistry, type OrganizationData } from '../registry.ts';
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
 
 describe('results-import entry point', () => {
-  it('registers the co-fecna adapter and the co-colombiaacuatica platform in the production registry', () => {
+  it('registers the co-fecna adapter and both results platforms in the production registry', () => {
+    expect(source).toMatch(/import \{ createCoFecnaMeet \} from '\.\/providers\/co-fecna-meet\/index\.ts';/);
     expect(source).toMatch(/import \{ createCoFecna \} from '\.\/providers\/co-fecna\/index\.ts';/);
     expect(source).toMatch(/import \{ createCoColombiaacuatica \} from '\.\/providers\/co-colombiaacuatica\/index\.ts';/);
-    expect(source).toMatch(/createProviderRegistry\(\[\s*createCoFecna\(\)\s*\],\s*\[\s*createCoColombiaacuatica\(\)\s*\]\)/);
+    expect(source).toMatch(/createProviderRegistry\(\[\s*createCoFecna\(\)\s*\],\s*\[\s*createCoColombiaacuatica\(\),\s*createCoFecnaMeet\(\)\s*\]\)/);
   });
 });
 

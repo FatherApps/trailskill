@@ -17,7 +17,7 @@ export const MAX_IN_FLIGHT = 3;
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** `run` over every item, at most `limit` at a time, in order. The first failure stops the rest from starting and fails the whole. */
-async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
   let failed = false;

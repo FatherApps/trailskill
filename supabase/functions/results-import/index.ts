@@ -21,6 +21,7 @@ import { createHandler } from './handler.ts';
 import { createIsOperatorToken } from './operator.ts';
 import { createCoColombiaacuatica } from './providers/co-colombiaacuatica/index.ts';
 import { createCoFecna } from './providers/co-fecna/index.ts';
+import { createCoFecnaMeet } from './providers/co-fecna-meet/index.ts';
 import { createProviderRegistry } from './registry.ts';
 import { createResultsImport } from './service.ts';
 
@@ -43,7 +44,7 @@ const db: Db = {
 };
 
 // Federation adapters go in the first list, results-platform adapters in the second: createProviderRegistry([...adapters], [...platforms]).
-const registry = createProviderRegistry([createCoFecna()], [createCoColombiaacuatica()]);
+const registry = createProviderRegistry([createCoFecna()], [createCoColombiaacuatica(), createCoFecnaMeet()]);
 const identityNumbers = createIdentityNumbers(db);
 const organizationChain = createOrganizationChain(db);
 const pending = createPendingStore(db);

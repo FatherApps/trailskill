@@ -126,6 +126,20 @@ $$;
 
 Running the same block twice is safe: the second run prints the notice and changes nothing.
 
+## Preliminary sources (live results)
+
+A source marked `preliminary` (column added by `20261129150000_results-import_preliminary_source.sql`) publishes unofficial times that an official source later revises instead of duplicating. A live results platform is loaded as a `results_platform` organization **under its federation**, with `preliminary = true`. Use step 2 with the type `results_platform` and the federation's name in `v_parent_name`, then mark the source in the same session, as `postgres`:
+
+```sql
+update public.results_import_sources
+set preliminary = true
+where provider = '<live platform provider key>';
+-- expect: UPDATE 1
+```
+
+- **Do not remove `preliminary` while a change between providers is pending.** «Usar el nuevo» then fails with `23514`; «conservar el actual» (`keep_current`) still works.
+- **Date of a live result:** it is the first day of the tournament, as the official sources date it, so both sources find the same swim. The day in the page's file name is not read (the tournament index states the dates), and the day the page was printed is not the day of the swim (pages are printed again on later days); the printed day only has to fall inside the tournament, else the search is unavailable.
+
 ## Step 3. Verify (after loading)
 
 Run the step 1 query again. Every row must read `OK`. Save nothing from the output in the repository: names and identifiers of the environment stay in the environment.

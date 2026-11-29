@@ -14,9 +14,15 @@ const TIMER_SLACK_MS = 50;
 
 // The only host the server ever asks, an exact constant. Nothing else in the codebase writes this name.
 const HOST = 'meet.fecna.com.co';
-const FOLDER = new RegExp(`^https://${HOST.replaceAll('.', '\\.')}/\\d{4}/\\d{3}/(?:evtindex\\.htm)?$`);
+const FOLDER = new RegExp(`^https://${HOST.replaceAll('.', '\\.')}/(\\d{4})/(\\d{3})/(?:evtindex\\.htm)?$`);
 
-export const accepts = (url: string) => FOLDER.test(url.trim());
+/** The folder of a pasted address, built again here (the pasted text is never requested), or null when it is not one of the site. */
+export function folderOf(url: string): string | null {
+  const [, year, folder] = FOLDER.exec(url.trim()) ?? [];
+  return year ? `https://${HOST}/${year}/${folder}/` : null;
+}
+
+export const accepts = (url: string) => folderOf(url) !== null;
 
 type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 

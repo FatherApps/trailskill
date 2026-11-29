@@ -190,6 +190,14 @@ function setup(
     platformOptions?: Parameters<typeof createFakePlatform>[0];
     withProvider?: boolean;
     withPlatform?: boolean;
+    /** A second results platform, held by its own organization. */
+    secondPlatform?: Parameters<typeof createFakePlatform>[0];
+    /** A third results platform of the same country, held by its own organization. */
+    thirdPlatform?: Parameters<typeof createFakePlatform>[0];
+    /** The country of the second platform's organization (its key must start with it); default `ZZ`. */
+    secondCountry?: string;
+    /** The platform organization hangs from the federation. */
+    platformUnderFederation?: boolean;
     /** What the server reads of the athlete (name, birth date, gender); `null` is no such athlete. */
     athlete?: { firstName: string; lastName: string; birthDate: string | null; gender: 'F' | 'M' | null } | null;
   } = {},
@@ -202,9 +210,13 @@ function setup(
   const confirmations = createFakeConfirmations(({ athleteId, userId, organizationId }) => fakeGate.confirmed(athleteId, userId, providerOfOrganization(organizationId)));
   const organizations = (federation: boolean, platformOrganization: boolean) => [
     ...(federation ? [chain[0]] : federationOnly),
-    ...(platformOrganization ? [chain[1]] : []),
+    ...(platformOrganization ? [{ ...chain[1], parentId: options.platformUnderFederation ? ORG : null }] : []),
   ];
   let data = organizations(options.withProvider !== false, options.withPlatform !== false);
+  const second = options.secondPlatform && createFakePlatform(options.secondPlatform);
+  if (second) data = [...data, { ...chain[1], id: 'second-platform', countryCode: options.secondCountry ?? 'ZZ', provider: second.key }];
+  const third = options.thirdPlatform && createFakePlatform(options.thirdPlatform);
+  if (third) data = [...data, { ...chain[1], id: 'third-platform', provider: third.key }];
   let clock = Date.parse('2026-10-28T10:00:00Z');
   const pending = createFakePending(() => clock);
   const catalog = createFakeCatalog(() => clock);
@@ -212,7 +224,7 @@ function setup(
   const listings = createFakeListings(() => clock, options.authorized ?? true);
   const service = createResultsImport({
     listings: listings.gate,
-    registry: createProviderRegistry([provider], [platform]),
+    registry: createProviderRegistry([provider], [platform, ...(second ? [second] : []), ...(third ? [third] : [])]),
     gate: fakeGate.gate,
     identityNumbers,
     confirmations,
@@ -233,6 +245,8 @@ function setup(
     catalog,
     provider,
     platform,
+    second,
+    third,
     fakeGate,
     identityNumbers,
     confirmations,
@@ -1384,6 +1398,12 @@ describe('refreshTournaments', () => {
     expect(s.catalog.rows()).toEqual([]);
   });
 
+  it('is unavailable when the only platform with a list fails, whatever a platform that keeps no catalog answers', async () => {
+    const s = setup({ platformOptions: listing, secondPlatform: { key: 'zz-live' } });
+    s.platform.setFailure(new ProviderUnavailableError());
+    expect(await s.service.refreshTournaments()).toEqual(unavailable);
+  });
+
   it('does nothing when no organization holds a platform', async () => {
     const s = setup({ withPlatform: false, platformOptions: listing });
     expect(await s.service.refreshTournaments()).toEqual({ ok: true, value: { refreshed: 0, skipped: 0 } });
@@ -1694,6 +1714,63 @@ describe('a tournament read from its PDF', () => {
       expect(await byKey(down)).toEqual({ ok: false, error: { code: 'unavailable' } });
     });
 
+    describe('when the catalog platform has no file for the tournament', () => {
+      const noFile = { search: answer(), failWith: new NoFileError() };
+      const live = { key: 'zz-live', search: answer() };
+      const claimsOf = (s: ReturnType<typeof setup>) => (s.fakeGate.claims as { provider: string }[]).map((claim) => claim.provider);
+
+      it('asks another platform of the country and keeps the rows under that platform\'s organization', async () => {
+        const s = withCatalog({ platformOptions: noFile, secondPlatform: live });
+        const outcome = await byKey(s);
+        expect(outcome.ok && outcome.value.organizationId).toBe('second-platform');
+        expect(outcome.ok && outcome.value.candidate?.resultCount).toBe(2);
+        expect(s.second!.calls).toEqual([{ year: 2026, dateKey: KEY, identityNumber: NUMBER }]);
+        expect(s.second!.athleteCalls).toEqual([{ name: { firstName: 'Ana', lastName: 'Perez' }, birthDate: '2012-03-04', gender: 'F' }]);
+        expect([...s.pending.rows.values()].map((row) => [row.organizationId, row.provider])).toEqual([['second-platform', 'zz-live']]);
+        expect(claimsOf(s)).toEqual([PLATFORM, 'zz-live']);
+      });
+
+      it('goes on to the next platform when one is limited by its claim, and never spends the claim of another', async () => {
+        const s = withCatalog({ platformOptions: noFile, secondPlatform: live, thirdPlatform: { key: 'zz-third', search: answer() } });
+        await s.fakeGate.gate.claim({ athleteId: ATHLETE, userId: USER, provider: 'zz-live', intervalMs: QUERY_INTERVAL_MS });
+        const outcome = await byKey(s);
+        expect(outcome.ok && outcome.value.organizationId).toBe('third-platform');
+        expect(s.second!.calls).toEqual([]);
+        expect(s.third!.calls).toHaveLength(1);
+        expect(claimsOf(s)).toEqual(['zz-live', PLATFORM, 'zz-live', 'zz-third']);
+      });
+
+      it('answers no_file when no other platform finds the athlete, whether it has nothing, no file or is down', async () => {
+        for (const options of [{ key: 'zz-live', search: { found: false } }, { key: 'zz-live', failWith: new NoFileError() }, { key: 'zz-live', failWith: new ProviderUnavailableError() }]) {
+          const s = withCatalog({ platformOptions: noFile, secondPlatform: options });
+          expect(await byKey(s)).toEqual({ ok: false, error: { code: 'unavailable', reason: 'no_file' } });
+          expect(s.pending.rows.size).toBe(0);
+        }
+      });
+
+      it('never asks a platform of another country', async () => {
+        const s = withCatalog({ platformOptions: noFile, secondPlatform: { key: 'yy-live', search: answer() }, secondCountry: 'YY' });
+        expect(await byKey(s)).toEqual({ ok: false, error: { code: 'unavailable', reason: 'no_file' } });
+        expect(s.second!.calls).toEqual([]);
+        expect(claimsOf(s)).toEqual([PLATFORM]);
+      });
+
+      it('asks no platform without the identity number', async () => {
+        const s = withCatalog({ number: null, platformOptions: noFile, secondPlatform: live });
+        expect(await byKey(s)).toEqual({ ok: false, error: { code: 'identity_number_required' } });
+        expect([s.platform.calls, s.second!.calls]).toEqual([[], []]);
+      });
+
+      it('does not ask another platform for a pasted address, nor when the catalog platform answers', async () => {
+        const pasted = setup({ athlete, platformOptions: noFile, secondPlatform: { ...live, accepts: () => false } });
+        expect(await pasted.service.findInTournament({ userId: USER, athleteId: ATHLETE, url: TOURNAMENT_URL, identityNumber: null })).toEqual({ ok: false, error: { code: 'unavailable', reason: 'no_file' } });
+        const answered = withCatalog({ secondPlatform: live });
+        const outcome = await byKey(answered);
+        expect(outcome.ok && outcome.value.organizationId).toBe(PLATFORM_ORG);
+        expect([pasted.second!.calls, answered.second!.calls]).toEqual([[], []]);
+      });
+    });
+
     it('is not a find when the PDF has the person with no row to offer, and keeps nothing', async () => {
       const s = withCatalog({ platformOptions: { search: answer({ results: [] }) } });
       expect(await byKey(s)).toEqual({ ok: true, value: { organizationId: PLATFORM_ORG, candidate: null } });
@@ -1920,5 +1997,16 @@ describe('liveTournaments', () => {
     const s = setup();
     expect(await s.service.liveTournaments({ userId: USER, athleteId: ATHLETE, year: 2026 })).toEqual({ ok: false, error: { code: 'no_provider' } });
     expect(s.listings.held()).toEqual([]);
+  });
+});
+
+describe('a platform organization under a federation', () => {
+  it('confirms a person of that platform with the platform, not with the federation above it', async () => {
+    const search = { found: true, athlete: { name: 'Ana Perez', club: 'ABC' }, results: [{ ...validResult, sourceResultKey: '20260314|meet|1|F' }], matchedBy: 'name_and_birth_date' };
+    const s = setup({ platformUnderFederation: true, platformOptions: { search } });
+    const found = await s.service.findInTournament({ userId: USER, athleteId: ATHLETE, identityNumber: null, url: 'https://games.example.test/t' });
+    if (!found.ok || !found.value.candidate) throw new Error('No candidate');
+    const confirmed = await s.service.confirmCandidate({ userId: USER, athleteId: ATHLETE, organizationId: PLATFORM_ORG, candidateId: found.value.candidate.id });
+    expect(confirmed).toMatchObject({ ok: true, value: { results: [{ hundredths: validResult.hundredths }] } });
   });
 });
