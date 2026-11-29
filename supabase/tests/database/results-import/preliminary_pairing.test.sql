@@ -5,7 +5,7 @@
 -- and data here are synthetic.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(47);
 
 -- The migration's guard on the data it found: no preliminary source had rows.
 select is(
@@ -157,6 +157,25 @@ select is(pg_temp.waiting('2026-09-07'), '', 'and is not pending again');
 select is(pg_temp.imp(1, pg_temp.res('p-7', '2026-09-07', 3560)), pg_temp.counts(0, 0, 1),
   'a value never seen is still asked when the official one was rejected');
 
+-- Nor when an official change replaced a newer value that was still waiting.
+select pg_temp.imp(1, pg_temp.res('p-18', '2026-09-18', 3500));
+select pg_temp.imp(1, pg_temp.res('p-18', '2026-09-18', 3550));
+select pg_temp.choose('2026-09-18', 'keep_current');
+select pg_temp.imp(1, pg_temp.res('p-18', '2026-09-18', 3560));
+select pg_temp.imp(2, pg_temp.res('o-18', '2026-09-18', 3490));
+select pg_temp.choose('2026-09-18', 'keep_current');
+select is(pg_temp.imp(1, pg_temp.res('p-18', '2026-09-18', 3550)), pg_temp.counts(0, 1, 0),
+  'also when the official change replaced a newer waiting one');
+-- A rejected official time that the preliminary row takes later still pairs.
+select pg_temp.imp(1, pg_temp.res('p-19', '2026-09-19', 3000));
+select pg_temp.imp(2, pg_temp.res('o-19', '2026-09-19', 2990));
+select pg_temp.choose('2026-09-19', 'keep_current');
+select pg_temp.imp(1, pg_temp.res('p-19', '2026-09-19', 2990));
+select pg_temp.choose('2026-09-19', 'use_new');
+select pg_temp.imp(2, pg_temp.res('o-19', '2026-09-19', 2990));
+select is(pg_temp.imp(1, pg_temp.res('p-19', '2026-09-19', 2995)), pg_temp.counts(0, 1, 0),
+  'a record on a superseded row does not stop the pair with the current one');
+
 -- 5. A preliminary key change with a pending change keeps one visible row.
 select pg_temp.imp(1, pg_temp.res('p-8', '2026-09-08', 3600));
 select pg_temp.imp(1, pg_temp.res('p-8', '2026-09-08', 3610));
@@ -220,6 +239,12 @@ select is(
   pg_temp.imp(1, pg_temp.res('p-17', '2026-09-17', 4500), pg_temp.res('p-17', '2026-09-17', 4500)),
   pg_temp.counts(0, 2, 0),
   'and on the preliminary side');
+select pg_temp.imp(1, pg_temp.res('p-20', '2026-09-20', 4600));
+select is(
+  pg_temp.imp(2, pg_temp.res('o-20', '2026-09-20', 4590), pg_temp.res('o-20', '2026-09-20', 4600)),
+  pg_temp.counts(0, 1, 1),
+  'a repeated key ending on the current time pairs');
+select is(pg_temp.waiting('2026-09-20'), '', 'and leaves nothing waiting');
 select is(
   (select count(*) from public.imported_result_changes c
    join public.imported_results r on r.id = c.imported_result_id

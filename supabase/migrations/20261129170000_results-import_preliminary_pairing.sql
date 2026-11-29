@@ -78,6 +78,8 @@ declare
   only_candidate uuid;
   equal_candidate uuid;
   incoming_count int;
+  seen boolean;
+  seen_current boolean;
   paired uuid[] := '{}';
   affected int;
   inserted_count int := 0;
@@ -137,21 +139,26 @@ begin
           and (c.stroke, c.distance, c.pool, c.hundredths, c.swum_on, c.competition)
               is distinct from (v_stroke, v_distance, v_pool, v_hundredths, v_swum_on, v_competition);
 
-      -- This provider's result was already seen as a change of another row.
-      if exists (
-        select 1 from public.imported_result_changes c
-        join public.results_imports i on i.id = c.import_id
-        where c.athlete_id = record_imported_results.athlete
-          and i.provider = src_provider
-          and c.source_result_key = v_key
-          and c.status in ('pending', 'kept_current')
-          and c.stroke is not distinct from v_stroke
-          and c.distance is not distinct from v_distance
-          and c.pool is not distinct from v_pool
-          and c.hundredths is not distinct from v_hundredths
-          and c.swum_on is not distinct from v_swum_on
-          and c.competition is not distinct from v_competition
-      ) then
+      -- This provider's result was already seen as a change of another row. Seen
+      -- only on a superseded row, it may still pair with the current one below.
+      select count(*) > 0,
+             coalesce(bool_or(not exists (
+               select 1 from public.imported_results n where n.supersedes_id = c.imported_result_id
+             )), false)
+      into seen, seen_current
+      from public.imported_result_changes c
+      join public.results_imports i on i.id = c.import_id
+      where c.athlete_id = record_imported_results.athlete
+        and i.provider = src_provider
+        and c.source_result_key = v_key
+        and c.status in ('pending', 'kept_current')
+        and c.stroke is not distinct from v_stroke
+        and c.distance is not distinct from v_distance
+        and c.pool is not distinct from v_pool
+        and c.hundredths is not distinct from v_hundredths
+        and c.swum_on is not distinct from v_swum_on
+        and c.competition is not distinct from v_competition;
+      if seen_current then
         duplicate_count := duplicate_count + 1;
         continue;
       end if;
@@ -206,6 +213,11 @@ begin
              v_stroke, v_distance, v_pool, v_hundredths, v_swum_on, v_competition,
              'kept_current', clock_timestamp());
         end if;
+        duplicate_count := duplicate_count + 1;
+        continue;
+      end if;
+
+      if seen then
         duplicate_count := duplicate_count + 1;
         continue;
       end if;
@@ -327,11 +339,13 @@ begin
     end if;
 
     -- Different from the current revision: the source's own latest known
-    -- difference decides whether this one is new.
+    -- difference decides whether this one is new. For a preliminary source, a
+    -- change that something else replaced was never decided and does not count.
     select c.* into last_change
     from public.imported_result_changes c
     join public.results_imports i on i.id = c.import_id
     where c.imported_result_id = cur.id and i.provider = src_provider
+      and (not src_preliminary or c.status <> 'replaced')
     order by c.created_at desc, c.id desc
     limit 1;
 
