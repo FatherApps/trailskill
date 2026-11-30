@@ -4,11 +4,29 @@ import { t } from '../../../core/i18n';
 import { useTheme } from '../../../core/theme';
 import type { PoolCode } from '../../../core/sport';
 import { Banner, Button, ColorHeader, Segmented, StateView, TextField } from '../../../core/ui';
+import { LiveTournamentPicker, type LiveTournamentPickerProps } from '../components/LiveTournamentPicker';
 import { TournamentPicker, type TournamentPickerProps } from '../components/TournamentPicker';
 import type { SearchCandidate } from '../data/officialSearch';
 import '../i18n';
 
 export type NumberHint = { present: boolean; lastThree: string | null };
+
+// The address (or the chosen tournament) and the number, up to «Buscar en el torneo».
+type TournamentFormProps = {
+  // Only asked when no number is saved.
+  hint: NumberHint;
+  // Set when the tournament was picked from a list: it replaces the address field.
+  chosen?: { name: string; date: string; onChange: () => void };
+  url: string;
+  // What is being typed; held in memory only and shown as dots.
+  number: string;
+  numberInvalid: boolean;
+  busy: boolean;
+  message?: string;
+  onChangeUrl: (text: string) => void;
+  onChangeNumber: (text: string) => void;
+  onSearch: () => void;
+};
 
 export type ConfirmPersonView =
   | { kind: 'loading' }
@@ -47,23 +65,9 @@ export type ConfirmPersonView =
   | ({ kind: 'tournament_pick' } & TournamentPickerProps)
   // The tournament picked from the list has no published file yet.
   | { kind: 'tournament_no_file'; onChange: () => void }
-  | {
-      kind: 'tournament_start';
-      athleteName: string;
-      // Only asked when no number is saved.
-      hint: NumberHint;
-      // Set when the tournament was picked from the list: it replaces the address field.
-      chosen?: { name: string; date: string; onChange: () => void };
-      url: string;
-      // What is being typed; held in memory only and shown as dots.
-      number: string;
-      numberInvalid: boolean;
-      busy: boolean;
-      message?: string;
-      onChangeUrl: (text: string) => void;
-      onChangeNumber: (text: string) => void;
-      onSearch: () => void;
-    }
+  | ({ kind: 'tournament_start'; athleteName: string } & TournamentFormProps)
+  // «¿No está en la lista?»: the tournaments of the live source, with the address field below them.
+  | ({ kind: 'tournament_live'; live: LiveTournamentPickerProps } & Omit<TournamentFormProps, 'chosen'>)
   | { kind: 'tournament_done'; athleteName: string; imported: number; onDone: () => void }
   | { kind: 'tournament_empty'; athleteName: string; onRetry: () => void }
   // The confirmation is already saved; only the import of the offered results failed.
@@ -87,6 +91,49 @@ export function ConfirmPersonScreen({ view, onBack }: ConfirmPersonScreenProps) 
     </View>
   );
   const state = (title: string, node: React.ReactNode) => frame(title, node);
+  const tournamentForm = (form: TournamentFormProps) => (
+    <>
+      {form.message && <Banner variant="warn" icon="error">{form.message}</Banner>}
+      {form.chosen ? (
+        <View style={{ backgroundColor: colors['surface-1'], padding: space[3], gap: space[1], borderWidth: 1, borderColor: colors['border-strong'] }}>
+          <Text style={[typography.caption, { color: colors['ink-muted'] }]}>{t('results_import.tournament.pick.chosen_label')}</Text>
+          <Text style={[typography['body-strong'], { color: colors.ink }]}>{form.chosen.name}</Text>
+          <Text style={[typography.body, { color: colors['ink-muted'] }]}>{form.chosen.date}</Text>
+          <Button variant="ghost" label={t('results_import.tournament.pick.change')} onPress={form.chosen.onChange} />
+        </View>
+      ) : (
+        <TextField
+          label={t('results_import.tournament.url_label')}
+          help={t('results_import.tournament.url_help')}
+          value={form.url}
+          onChangeText={form.onChangeUrl}
+          keyboardType="url"
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={500}
+        />
+      )}
+      {!form.hint.present && (
+        <TextField
+          label={t('results_import.tournament.number_label')}
+          help={t('results_import.start.number_help')}
+          error={form.numberInvalid ? t('results_import.start.number_invalid') : undefined}
+          value={form.number}
+          onChangeText={form.onChangeNumber}
+          secureTextEntry
+          autoCapitalize="characters"
+          autoCorrect={false}
+          maxLength={40}
+        />
+      )}
+      <Button
+        label={t('results_import.tournament.search')}
+        loading={form.busy}
+        loadingLabel={t('results_import.tournament.searching')}
+        onPress={form.onSearch}
+      />
+    </>
+  );
 
   switch (view.kind) {
     case 'loading':
@@ -276,45 +323,15 @@ export function ConfirmPersonScreen({ view, onBack }: ConfirmPersonScreenProps) 
         t('results_import.tournament.title'),
         <>
           {!view.chosen && <Text style={[typography.body, { color: colors.ink }]}>{t('results_import.tournament.intro', { name: view.athleteName })}</Text>}
-          {view.message && <Banner variant="warn" icon="error">{view.message}</Banner>}
-          {view.chosen ? (
-            <View style={{ backgroundColor: colors['surface-1'], padding: space[3], gap: space[1], borderWidth: 1, borderColor: colors['border-strong'] }}>
-              <Text style={[typography.caption, { color: colors['ink-muted'] }]}>{t('results_import.tournament.pick.chosen_label')}</Text>
-              <Text style={[typography['body-strong'], { color: colors.ink }]}>{view.chosen.name}</Text>
-              <Text style={[typography.body, { color: colors['ink-muted'] }]}>{view.chosen.date}</Text>
-              <Button variant="ghost" label={t('results_import.tournament.pick.change')} onPress={view.chosen.onChange} />
-            </View>
-          ) : (
-            <TextField
-              label={t('results_import.tournament.url_label')}
-              help={t('results_import.tournament.url_help')}
-              value={view.url}
-              onChangeText={view.onChangeUrl}
-              keyboardType="url"
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={500}
-            />
-          )}
-          {!view.hint.present && (
-            <TextField
-              label={t('results_import.tournament.number_label')}
-              help={t('results_import.start.number_help')}
-              error={view.numberInvalid ? t('results_import.start.number_invalid') : undefined}
-              value={view.number}
-              onChangeText={view.onChangeNumber}
-              secureTextEntry
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={40}
-            />
-          )}
-          <Button
-            label={t('results_import.tournament.search')}
-            loading={view.busy}
-            loadingLabel={t('results_import.tournament.searching')}
-            onPress={view.onSearch}
-          />
+          {tournamentForm(view)}
+        </>,
+      );
+    case 'tournament_live':
+      return frame(
+        t('results_import.tournament.title'),
+        <>
+          <LiveTournamentPicker {...view.live} />
+          {tournamentForm(view)}
         </>,
       );
     case 'start':
