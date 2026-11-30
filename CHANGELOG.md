@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.20.0](https://github.com/FatherApps/trailskill/compare/v0.19.1...v0.20.0) (2026-11-30)
+
+
+### Features
+
+* **results-import:** find an athlete in live meet event pages with co-fecna-meet ([#1500](https://github.com/FatherApps/trailskill/issues/1500)) ([afd5eb2](https://github.com/FatherApps/trailskill/commit/afd5eb2b715cc42114baa9c384565ede1d02b1ca)), closes [#1491](https://github.com/FatherApps/trailskill/issues/1491)
+* **results-import:** live tournament list behind the not-in-the-list link ([#1504](https://github.com/FatherApps/trailskill/issues/1504)) ([2460af4](https://github.com/FatherApps/trailskill/commit/2460af4d8a1466e1e0265cfd7efd2fc3bc0fc1f1)), closes [#1494](https://github.com/FatherApps/trailskill/issues/1494)
+* **results-import:** liveTournaments action with a one minute limit per user and year ([#1498](https://github.com/FatherApps/trailskill/issues/1498)) ([a238159](https://github.com/FatherApps/trailskill/commit/a238159176f5e31cd311a2353d01902f582f4be5)), closes [#1493](https://github.com/FatherApps/trailskill/issues/1493)
+* **results-import:** look in the country's other platforms when the catalog platform has no file ([#1502](https://github.com/FatherApps/trailskill/issues/1502)) ([59ff7e9](https://github.com/FatherApps/trailskill/commit/59ff7e914344eec9c692391c9479e63e7c056bd1)), closes [#1492](https://github.com/FatherApps/trailskill/issues/1492)
+* **results-import:** preliminary source and cross-provider match on import ([#1496](https://github.com/FatherApps/trailskill/issues/1496)) ([4825526](https://github.com/FatherApps/trailskill/commit/4825526e1da86561b3a336b8f0c35ceb8d0238bd)), closes [#1489](https://github.com/FatherApps/trailskill/issues/1489)
+* **results-import:** walk the live meet folders with co-fecna-meet ([#1495](https://github.com/FatherApps/trailskill/issues/1495)) ([632c9ff](https://github.com/FatherApps/trailskill/commit/632c9ffd21778797827455a75f4644d11edee19f)), closes [#1490](https://github.com/FatherApps/trailskill/issues/1490)
+
+
+### Bug Fixes
+
+* **results-import:** keep preliminary values from replacing official ones ([#1501](https://github.com/FatherApps/trailskill/issues/1501)) ([1cb265b](https://github.com/FatherApps/trailskill/commit/1cb265b96e5886f81ab7732485ffc5ca4f11df47)), closes [#1499](https://github.com/FatherApps/trailskill/issues/1499)
+
 ## [0.19.1](https://github.com/FatherApps/trailskill/compare/v0.19.0...v0.19.1) (2026-11-25)
 
 
