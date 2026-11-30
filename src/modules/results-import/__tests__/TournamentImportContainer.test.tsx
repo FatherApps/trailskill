@@ -885,6 +885,42 @@ describe('TournamentImportContainer, tournaments of the live source', () => {
     expect(await screen.findByText('Aún sin resultados')).toBeOnTheScreen();
   });
 
+  it('keeps the searched tournament when a row is pressed while a search is out', async () => {
+    const s = await openLive();
+    await screen.findByText('Copa En Vivo Uno');
+    let answer: (value: { ok: true; value: typeof found }) => void = () => {};
+    jest.spyOn(s.search, 'tournament').mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await fill('Dirección del torneo', URL);
+    await fill('Número de identificación', NUMBER);
+    await press('Buscar en el torneo');
+
+    await press('Copa En Vivo Uno, 1 feb 2026');
+    expect(screen.queryByText('Torneo elegido')).toBeNull();
+    await act(async () => answer({ ok: true, value: found }));
+    expect(await screen.findByText('¿Es esta persona?')).toBeOnTheScreen();
+  });
+
+  it('asks again for a year that failed when it is chosen again, and a thrown listing is unavailable', async () => {
+    const s = setup();
+    const spy = jest.spyOn(s.search, 'liveTournaments').mockRejectedValue(new Error('synthetic'));
+    await s.mount();
+    await press(PASTE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await chip('2025');
+    await chip('2026');
+    expect(spy.mock.calls.map(([, year]) => year)).toEqual([2026, 2025, 2026]);
+  });
+
+  it('does not ask twice for a year that is still loading', async () => {
+    const s = setup();
+    const spy = jest.spyOn(s.search, 'liveTournaments').mockImplementation(() => new Promise(() => {}));
+    await s.mount();
+    await press(PASTE);
+    await chip('2025');
+    await chip('2026');
+    expect(spy.mock.calls.map(([, year]) => year)).toEqual([2026, 2025]);
+  });
+
   it('asks for no list without a connection', async () => {
     const s = await openLive({ online: false });
     expect(await screen.findByText('Sin conexión')).toBeOnTheScreen();

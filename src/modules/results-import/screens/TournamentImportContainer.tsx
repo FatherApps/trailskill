@@ -365,6 +365,8 @@ export function TournamentImportContainer({
             },
             list: liveList(),
             onPick: (tournament) => {
+              // A search that is out answers for what it asked: the chosen tournament must not change under it.
+              if (busy) return;
               setChosen({ name: tournament.name, date: liveTournamentDates(tournament), target: { url: tournament.sourceUrl } });
               setStep({ kind: 'start' });
             },
