@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
+import { t as translate } from '../../../core/i18n';
 import { createInMemoryIdentityDocumentRepository } from '../../accounts';
 import { createInMemoryOfficialSearchRepository, type ImportSource, type ImportSourcesRepository } from '../data/officialSearch';
 import { createInMemoryTournamentCatalogRepository, type TournamentCatalogEntry } from '../data/tournamentCatalog';
@@ -736,5 +737,196 @@ describe('TournamentImportContainer: the calendar', () => {
     expect(await screen.findByText('No encontramos torneos con ese filtro')).toBeOnTheScreen();
     await press(PASTE);
     expect(await screen.findByLabelText('Dirección del torneo')).toBeOnTheScreen();
+  });
+});
+
+describe('TournamentImportContainer, tournaments of the live source', () => {
+  const NOW = new Date('2026-06-15T12:00:00Z');
+  const tick = (ms: number) => act(async () => jest.advanceTimersByTime(ms));
+  const live = (name: string, startDate: string, endDate: string, folder: string) => ({
+    year: 2026,
+    folder,
+    name,
+    startDate,
+    endDate,
+    sourceUrl: `https://example.test/live/2026/${folder}/`,
+  });
+  // As the server lists them: newest first.
+  const listed = [live('Festival En Vivo Dos', '2026-05-09', '2026-05-10', 'dos'), live('Copa En Vivo Uno', '2026-02-01', '2026-02-01', 'uno')];
+  const UNAVAILABLE = 'La lista no está disponible';
+  const LIMITED = 'Espera un momento';
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+  });
+  afterEach(() => jest.useRealTimers());
+
+  async function openLive(options: Parameters<typeof setup>[0] = {}) {
+    const s = setup({ ...options, search: { liveTournaments: listed, ...options.search } });
+    await s.mount();
+    await press(PASTE);
+    return s;
+  }
+
+  it('shows a chip for each year since 2020 with the current one chosen, and its tournaments newest first with their dates', async () => {
+    const s = await openLive();
+    expect(await screen.findByText('Festival En Vivo Dos')).toBeOnTheScreen();
+    expect(screen.getAllByRole('radio').map((chip) => chip.props.accessibilityLabel)).toEqual(['2026', '2025', '2024', '2023', '2022', '2021', '2020']);
+    expect(screen.getByRole('radio', { name: '2026', checked: true })).toBeOnTheScreen();
+    expect(screen.getAllByRole('button', { name: /En Vivo/ }).map((row) => row.props.accessibilityLabel)).toEqual([
+      'Festival En Vivo Dos, 9 may 2026 – 10 may 2026',
+      'Copa En Vivo Uno, 1 feb 2026',
+    ]);
+    // The label is a translation, not text joined in code.
+    expect(translate('results_import.tournament.live.row_label', { name: 'Copa En Vivo Uno', dates: '1 feb 2026' })).toBe('Copa En Vivo Uno, 1 feb 2026');
+    expect(screen.getByLabelText('Dirección del torneo')).toBeOnTheScreen();
+    expect(s.search.listings).toEqual([{ athleteId: 'athlete-1', year: 2026 }]);
+  });
+
+  it('asks for the list of another year and shows the loading meanwhile', async () => {
+    const s = await openLive();
+    await screen.findByText('Festival En Vivo Dos');
+    let answer: (value: { ok: true; value: typeof listed }) => void = () => {};
+    const spy = jest.spyOn(s.search, 'liveTournaments').mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+
+    await chip('2025');
+    await tick(1000);
+    expect(spy).toHaveBeenCalledWith('athlete-1', 2025);
+    expect(screen.getByTestId('state-view').props.accessibilityState).toEqual({ busy: true });
+    expect(screen.queryByText('Festival En Vivo Dos')).toBeNull();
+
+    await act(async () => answer({ ok: true, value: [live('Torneo En Vivo Viejo', '2025-03-03', '2025-03-04', 'viejo')] }));
+    expect(await screen.findByText('Torneo En Vivo Viejo')).toBeOnTheScreen();
+  });
+
+  it('does not ask again for a year already listed', async () => {
+    const s = await openLive();
+    await screen.findByText('Festival En Vivo Dos');
+    await chip('2025');
+    await screen.findByText('Festival En Vivo Dos');
+    await chip('2026');
+    expect(await screen.findByText('Festival En Vivo Dos')).toBeOnTheScreen();
+    expect(s.search.listings.map((listing) => listing.year)).toEqual([2026, 2025]);
+  });
+
+  it('shows the empty state for a year without tournaments, and keeps the address field', async () => {
+    await openLive({ search: { liveTournaments: [] } });
+    expect(await screen.findByText('No encontramos torneos con ese filtro')).toBeOnTheScreen();
+    expect(screen.getByText('Prueba con otro año o pega la dirección del torneo.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Dirección del torneo')).toBeOnTheScreen();
+  });
+
+  it.each(['unavailable', 'no_provider', 'offline', 'unexpected'] as const)('says the list is not available on %s and keeps the address field working', async (code) => {
+    const s = await openLive({ search: { liveTournamentsFailure: { code } } });
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await fill('Dirección del torneo', URL);
+    await fill('Número de identificación', NUMBER);
+    await press('Buscar en el torneo');
+    expect(await screen.findByText('¿Es esta persona?')).toBeOnTheScreen();
+    expect(s.search.tournaments).toEqual([{ athleteId: 'athlete-1', url: URL, identityNumber: '0000synthetic99' }]);
+  });
+
+  it('counts down a limited year, does not list it again while counting, and enables it at zero', async () => {
+    const retryAt = new Date(NOW.getTime() + 60_000).toISOString();
+    const s = await openLive({ search: { liveTournamentsFailure: { code: 'rate_limited', retryAt } } });
+    expect(await screen.findByText(LIMITED)).toBeOnTheScreen();
+    expect(screen.getByText('Ya consultamos el origen hace poco. Podrás volver a intentar en 01:00.')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Volver a intentar' })).toBeNull();
+    expect(screen.getByLabelText('Dirección del torneo')).toBeOnTheScreen();
+
+    await tick(20_000);
+    expect(screen.getByText('Ya consultamos el origen hace poco. Podrás volver a intentar en 00:40.')).toBeOnTheScreen();
+
+    // Leaving the year and coming back does not ask for it again while it counts.
+    await chip('2025');
+    await chip('2026');
+    expect(s.search.listings.filter((listing) => listing.year === 2026)).toHaveLength(1);
+
+    await tick(40_000);
+    expect(screen.getByText('Ya puedes volver a intentar.')).toBeOnTheScreen();
+    await press('Volver a intentar');
+    expect(s.search.listings.filter((listing) => listing.year === 2026)).toHaveLength(2);
+  });
+
+  it('goes to Autorizaciones when the server says the authorization is missing', async () => {
+    await openLive({ search: { liveTournamentsFailure: { code: 'not_authorized' } } });
+    expect(await screen.findByText('Falta la autorización')).toBeOnTheScreen();
+  });
+
+  it('searches the chosen tournament by the address the server listed and asks «¿Es esta persona?»; nothing is linked yet', async () => {
+    const s = await openLive();
+    await press('Copa En Vivo Uno, 1 feb 2026');
+    expect(await screen.findByText('Torneo elegido')).toBeOnTheScreen();
+    expect(screen.getByText('1 feb 2026')).toBeOnTheScreen();
+    expect(screen.queryByLabelText('Dirección del torneo')).toBeNull();
+    await fill('Número de identificación', NUMBER);
+    await press('Buscar en el torneo');
+
+    expect(await screen.findByText('¿Es esta persona?')).toBeOnTheScreen();
+    expect(screen.getByText('Ana Example')).toBeOnTheScreen();
+    expect(screen.getByText('Club Sintético')).toBeOnTheScreen();
+    expect(screen.getByText('3 resultados')).toBeOnTheScreen();
+    expect(s.search.tournaments).toEqual([{ athleteId: 'athlete-1', url: 'https://example.test/live/2026/uno/', identityNumber: '0000synthetic99' }]);
+    expect(s.search.tournamentConfirmed).toEqual([]);
+    expect(s.importChosen).not.toHaveBeenCalled();
+  });
+
+  it('comes back to the live list from the chosen tournament without asking for it again', async () => {
+    const s = await openLive();
+    await press('Copa En Vivo Uno, 1 feb 2026');
+    await press('Elegir otro torneo');
+    expect(await screen.findByText('Festival En Vivo Dos')).toBeOnTheScreen();
+    expect(s.search.listings).toHaveLength(1);
+  });
+
+  it('says a chosen live tournament without a file has no results yet', async () => {
+    await openLive({ search: { tournamentFailure: { code: 'no_file' } } });
+    await press('Copa En Vivo Uno, 1 feb 2026');
+    await fill('Número de identificación', NUMBER);
+    await press('Buscar en el torneo');
+    expect(await screen.findByText('Aún sin resultados')).toBeOnTheScreen();
+  });
+
+  it('keeps the searched tournament when a row is pressed while a search is out', async () => {
+    const s = await openLive();
+    await screen.findByText('Copa En Vivo Uno');
+    let answer: (value: { ok: true; value: typeof found }) => void = () => {};
+    jest.spyOn(s.search, 'tournament').mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await fill('Dirección del torneo', URL);
+    await fill('Número de identificación', NUMBER);
+    await press('Buscar en el torneo');
+
+    await press('Copa En Vivo Uno, 1 feb 2026');
+    expect(screen.queryByText('Torneo elegido')).toBeNull();
+    await act(async () => answer({ ok: true, value: found }));
+    expect(await screen.findByText('¿Es esta persona?')).toBeOnTheScreen();
+  });
+
+  it('asks again for a year that failed when it is chosen again, and a thrown listing is unavailable', async () => {
+    const s = setup();
+    const spy = jest.spyOn(s.search, 'liveTournaments').mockRejectedValue(new Error('synthetic'));
+    await s.mount();
+    await press(PASTE);
+    expect(await screen.findByText(UNAVAILABLE)).toBeOnTheScreen();
+    await chip('2025');
+    await chip('2026');
+    expect(spy.mock.calls.map(([, year]) => year)).toEqual([2026, 2025, 2026]);
+  });
+
+  it('does not ask twice for a year that is still loading', async () => {
+    const s = setup();
+    const spy = jest.spyOn(s.search, 'liveTournaments').mockImplementation(() => new Promise(() => {}));
+    await s.mount();
+    await press(PASTE);
+    await chip('2025');
+    await chip('2026');
+    expect(spy.mock.calls.map(([, year]) => year)).toEqual([2026, 2025]);
+  });
+
+  it('asks for no list without a connection', async () => {
+    const s = await openLive({ online: false });
+    expect(await screen.findByText('Sin conexión')).toBeOnTheScreen();
+    expect(s.search.listings).toEqual([]);
   });
 });

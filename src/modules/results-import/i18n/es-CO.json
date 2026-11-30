@@ -188,6 +188,14 @@
         "message": "Este torneo todavía no tiene archivo publicado."
       }
     },
+    "live": {
+      "intro": "Elige el año y el torneo donde compitió {{name}}. Tú confirmas que es la misma persona antes de importar.",
+      "date_range": "{{start}} – {{end}}",
+      "row_label": "{{name}}, {{dates}}",
+      "empty_message": "Prueba con otro año o pega la dirección del torneo.",
+      "unavailable_title": "La lista no está disponible",
+      "unavailable_message": "No pudimos traer los torneos. Puedes pegar la dirección del torneo."
+    },
     "calendar": {
       "open": "Filtrar por fecha",
       "close": "Ocultar calendario",

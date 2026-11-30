@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import type { GalleryEntry } from '../../core/ui';
 import { changeItemsFailedFixture, changeItemsFixture, resultItemsFixture, resultItemsLongTextFixture } from './__fixtures__/officialResults';
+import type { LiveTournamentList } from './components/LiveTournamentPicker';
 import { OfficialUpdateButton } from './components/OfficialUpdateButton';
 import { catalogYears, countByDateKey } from './data/tournamentCalendar';
 import { groupTournaments, type TournamentCatalogEntry } from './data/tournamentCatalog';
@@ -60,6 +61,24 @@ const pickView = (filter: { text?: string; year?: number | null; dateKey?: strin
   };
 };
 const screenOf = (view: ConfirmPersonView) => <ConfirmPersonScreen view={view} onBack={noop} />;
+
+// The step behind «¿No está en la lista?», with synthetic tournaments.
+const liveView = (list: LiveTournamentList): ConfirmPersonView => ({
+  kind: 'tournament_live',
+  hint: { present: false, lastThree: null },
+  url: '',
+  number: '',
+  numberInvalid: false,
+  busy: false,
+  onChangeUrl: noop,
+  onChangeNumber: noop,
+  onSearch: noop,
+  live: { athleteName: 'Ana', years: [2026, 2025, 2024, 2023, 2022, 2021, 2020], year: 2026, onChangeYear: noop, list, onPick: noop },
+});
+const liveListed = [
+  { year: 2026, folder: 'dos', name: 'Festival En Vivo Dos', startDate: '2026-05-09', endDate: '2026-05-10', sourceUrl: 'https://example.test/live/2026/dos/' },
+  { year: 2026, folder: 'uno', name: 'Copa En Vivo Uno', startDate: '2026-02-01', endDate: '2026-02-01', sourceUrl: 'https://example.test/live/2026/uno/' },
+];
 
 // Holds the selection, so tapping a row changes it in the gallery.
 function ListPreview({ items, notice, changes = [] }: { items: typeof resultItemsFixture; notice?: OfficialResultsScreenProps['notice']; changes?: typeof changeItemsFixture }) {
@@ -132,6 +151,18 @@ export const galleryEntries: GalleryEntry[] = [
       calendar: () => screenOf(pickView({ dateKey: '20260510', year: 2026 }, true)),
       'calendar-empty-day': () => screenOf(pickView({ dateKey: '20260511', year: 2026 }, true)),
       'no-file': () => screenOf({ kind: 'tournament_no_file', onChange: noop }),
+    },
+  },
+  {
+    id: 'liveTournamentPicker',
+    title: 'LiveTournamentPicker',
+    states: {
+      list: () => screenOf(liveView({ status: 'ready', tournaments: liveListed })),
+      loading: () => screenOf(liveView({ status: 'loading' })),
+      empty: () => screenOf(liveView({ status: 'ready', tournaments: [] })),
+      unavailable: () => screenOf(liveView({ status: 'unavailable' })),
+      'rate-limited': () => screenOf(liveView({ status: 'rate_limited', time: '00:42' })),
+      'rate-limited-ready': () => screenOf(liveView({ status: 'rate_limited', time: '00:00', onRetry: noop })),
     },
   },
   {

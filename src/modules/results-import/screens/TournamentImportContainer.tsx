@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { isValidIdentityNumber, normalizeIdentityNumber, type IdentityDocumentRepository } from '../../accounts';
 import { t } from '../../../core/i18n';
 import type { PoolCode } from '../../../core/sport';
 import type { OfficialResultsService } from '../data/officialResults';
-import type { ImportSource, ImportSourcesRepository, OfficialSearchRepository, SearchFailure, TournamentCandidate } from '../data/officialSearch';
+import type { ImportSource, ImportSourcesRepository, LiveTournament, OfficialSearchRepository, SearchFailure, TournamentCandidate } from '../data/officialSearch';
 import '../i18n';
 import { useRetryCountdown } from '../retryCountdown';
+import { liveTournamentDates, type LiveTournamentList } from '../components/LiveTournamentPicker';
 import { formatTournamentDate } from '../components/tournamentDates';
 import { catalogYears, countByDateKey, shiftMonth, yearOfKey, type CalendarMonth } from '../data/tournamentCalendar';
 import { groupTournaments, type TournamentCatalogEntry, type TournamentCatalogRepository } from '../data/tournamentCatalog';
@@ -49,6 +50,14 @@ type Step =
   | { kind: 'offline' };
 
 const URL_MAX_LENGTH = 500;
+// The first year the live source can be asked for.
+const LIVE_FIRST_YEAR = 2020;
+
+// The tournament picked from a list and how the server is asked for it: a catalog day, or the address the live source listed.
+type Chosen = { name: string; date: string; target: { tournamentKey: string } | { url: string } };
+
+// What the server answered for one year of the live list; a year without an answer is loading.
+type LiveAnswer = { status: 'ready'; tournaments: LiveTournament[] } | { status: 'unavailable' } | { status: 'rate_limited'; retryAt: string };
 
 // The address of one tournament of a results platform: the guardian pastes it, the server decides which platform it belongs to.
 // "Is this person?" is asked for each tournament, and only after the guardian answers yes are its results imported.
@@ -86,9 +95,17 @@ export function TournamentImportContainer({
   const [dateKey, setDateKey] = useState<string | null>(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [shownMonth, setShownMonth] = useState<CalendarMonth>();
-  const [chosen, setChosen] = useState<TournamentCatalogEntry | null>(null);
-  // The pasted address is the fallback: it opens only from the picker's link.
+  const [chosen, setChosen] = useState<Chosen | null>(null);
+  // «¿No está en la lista?» opens only from the picker's link: the live list, with the pasted address below it.
   const [pasting, setPasting] = useState(false);
+  const [currentYear] = useState(() => new Date().getFullYear());
+  const [liveYear, setLiveYear] = useState(currentYear);
+  // Kept by year while the screen is open: the server allows one listing per year a minute.
+  const [liveAnswers, setLiveAnswers] = useState<Partial<Record<number, LiveAnswer>>>({});
+  // The years asked for and not answered yet: coming back to one does not ask twice.
+  const liveAsked = useRef(new Set<number>());
+  const liveAnswer = liveAnswers[liveYear];
+  const liveCountdown = useRetryCountdown(liveAnswer?.status === 'rate_limited' ? liveAnswer.retryAt : null);
   // The cities the guardian opened by hand; they all start folded.
   const [openCities, setOpenCities] = useState<string[]>([]);
   const filtering = text.trim() !== '' || year !== null || dateKey !== null;
@@ -139,6 +156,33 @@ export function TournamentImportContainer({
       current = false;
     };
   }, [authorized, online, refreshCatalog]);
+
+  const listingLive = authorized && online && pasting && !chosen && step.kind === 'start' && liveAnswer === undefined;
+  useEffect(() => {
+    if (!listingLive || liveAsked.current.has(liveYear)) return;
+    const asked = liveAsked.current;
+    asked.add(liveYear);
+    // An answer is kept even if the guardian moved to another year meanwhile: it already spent the server's limit.
+    const keep = (next: LiveAnswer) => {
+      asked.delete(liveYear);
+      setLiveAnswers((now) => ({ ...now, [liveYear]: next }));
+    };
+    search.liveTournaments(athlete.id, liveYear).then(
+      (outcome) => {
+        if (outcome.ok) return keep({ status: 'ready', tournaments: outcome.value });
+        if (outcome.error.code === 'rate_limited') return keep({ status: 'rate_limited', retryAt: outcome.error.retryAt });
+        if (outcome.error.code === 'not_authorized') {
+          asked.delete(liveYear);
+          return setStep({ kind: 'unauthorized' });
+        }
+        keep({ status: 'unavailable' });
+      },
+      () => keep({ status: 'unavailable' }),
+    );
+  }, [listingLive, liveYear, search, athlete.id]);
+
+  // Forgetting an answer makes the year be asked for again.
+  const forgetLive = (year: number) => setLiveAnswers((now) => ({ ...now, [year]: undefined }));
 
   const fail = useCallback((error: SearchFailure, onUnexpected: Step) => {
     switch (error.code) {
@@ -204,7 +248,7 @@ export function TournamentImportContainer({
       // With a filter every section that has results is open: the guardian asked to see them.
       openCities: filtering ? groups.map((group) => group.city) : openCities,
       onToggleCity: (city) => setOpenCities((now) => (now.includes(city) ? now.filter((open) => open !== city) : [...now, city])),
-      onPick: setChosen,
+      onPick: (entry) => setChosen({ name: entry.name, date: formatTournamentDate(entry.dateKey), target: { tournamentKey: entry.dateKey } }),
       onPasteUrl: () => setPasting(true),
     };
     return <ConfirmPersonScreen view={pick} onBack={onBack} />;
@@ -241,8 +285,8 @@ export function TournamentImportContainer({
       if (!isValidIdentityNumber(typed)) return setNumberInvalid(true);
       identityNumber = typed;
     }
-    // A tournament of the list is asked for by its day (`tournamentKey`); only a pasted address is sent as `url`.
-    const target = chosen ? { tournamentKey: chosen.dateKey } : { url: address };
+    // A tournament of the catalog is asked for by its day (`tournamentKey`); a live or pasted one by its address (`url`).
+    const target = chosen ? chosen.target : { url: address };
     const outcome = await search.tournament({ athleteId: athlete.id, ...target, ...(identityNumber ? { identityNumber } : {}) });
     // «Aún sin resultados» is the list's message; a pasted address keeps today's generic one.
     if (!outcome.ok) return fail(outcome.error.code === 'no_file' && !chosen ? { code: 'unavailable' } : outcome.error, { kind: 'start', message: t('results_import.errors.unexpected') });
@@ -283,26 +327,52 @@ export function TournamentImportContainer({
     setStep({ kind: 'start' });
   };
 
+  const liveList = (): LiveTournamentList => {
+    if (!liveAnswer) return { status: 'loading' };
+    if (liveAnswer.status !== 'rate_limited') return liveAnswer;
+    return { status: 'rate_limited', time: liveCountdown.text, onRetry: liveCountdown.ready ? () => forgetLive(liveYear) : undefined };
+  };
+
   const view = ((): ConfirmPersonView => {
     switch (step.kind) {
-      case 'start':
-        return {
-          kind: 'tournament_start',
-          athleteName,
+      case 'start': {
+        const form = {
           hint,
-          chosen: chosen ? { name: chosen.name, date: formatTournamentDate(chosen.dateKey), onChange: changeTournament } : undefined,
           url,
           number,
           numberInvalid,
           busy,
           message: step.message,
           onChangeUrl: setUrl,
-          onChangeNumber: (text) => {
+          onChangeNumber: (text: string) => {
             setNumber(text);
             setNumberInvalid(false);
           },
           onSearch: () => void guarded(runSearch),
         };
+        if (chosen) return { kind: 'tournament_start', athleteName, ...form, chosen: { name: chosen.name, date: chosen.date, onChange: changeTournament } };
+        return {
+          kind: 'tournament_live',
+          ...form,
+          live: {
+            athleteName,
+            years: Array.from({ length: currentYear - LIVE_FIRST_YEAR + 1 }, (_, index) => currentYear - index),
+            year: liveYear,
+            onChangeYear: (next) => {
+              // A year that failed is asked for again when chosen; a listed or limited one is not.
+              if (liveAnswers[next]?.status === 'unavailable') forgetLive(next);
+              setLiveYear(next);
+            },
+            list: liveList(),
+            onPick: (tournament) => {
+              // A search that is out answers for what it asked: the chosen tournament must not change under it.
+              if (busy) return;
+              setChosen({ name: tournament.name, date: liveTournamentDates(tournament), target: { url: tournament.sourceUrl } });
+              setStep({ kind: 'start' });
+            },
+          },
+        };
+      }
       case 'candidate':
         return {
           kind: 'candidates',
