@@ -1,0 +1,220 @@
+name: Release
+
+# Delivers a release tag vX.Y.Z (#1505): an OTA update when the native code and the backend did not change, a Play build otherwise.
+# Maintainer setup, first run and recovery: docs/release/github-release-runbook.md.
+# The route rule is .github/scripts/release-route.sh (tests: sh .github/scripts/release-route.test.sh).
+# Manual run, to deliver an existing tag again: Actions > Release > Run workflow.
+on:
+  push:
+    tags:
+      - v*
+      # In GitHub filters "+" repeats the previous character, so the "+" of vX.Y.Z+ota.N is escaped; unescaped, GitHub rejects the whole file (#1329).
+      - '!v*\+ota*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deliver (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # Through env, never inline in a script, to avoid injection.
+  TAG: ${{ inputs.tag || github.ref_name }}
+  EAS_CLI_VERSION: 27.11.0
+  FASTLANE_VERSION: 2.242.0
+
+jobs:
+  # No secrets in this job.
+  route:
+    name: Choose the route
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      deployments: read
+    outputs:
+      route: ${{ steps.route.outputs.route }}
+      fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
+    steps:
+      - name: Check the tag name
+        shell: bash
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::«$TAG» no es una etiqueta de release vX.Y.Z."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          # History and tags: check-backend-release.sh needs the previous release, and the scripts are read from the workflow's commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - id: fingerprint
+        name: Compute the Android fingerprint
+        shell: bash
+        run: |
+          FINGERPRINT=$(npx --no-install expo-updates fingerprint:generate --platform android | jq -er .hash)
+          echo "fingerprint=$FINGERPRINT" >>"$GITHUB_OUTPUT"
+      - id: route
+        name: Compare with the last build uploaded to Play
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
+        run: |
+          # The record is the newest deployment of android-build-record, and only when its newest status is success.
+          # A failed call sets API_OK=false, so the route is build.
+          API_OK=true
+          RECORDED=
+          DEPLOYMENTS="repos/$GITHUB_REPOSITORY/deployments"
+          if ID=$(gh api "$DEPLOYMENTS?environment=android-build-record&per_page=1" --jq '.[0].id // empty'); then
+            if [ -n "$ID" ]; then
+              STATE=$(gh api "$DEPLOYMENTS/$ID/statuses?per_page=1" --jq '.[0].state // empty') || API_OK=false
+              if [ "$STATE" = success ]; then
+                RECORDED=$(gh api "$DEPLOYMENTS/$ID" --jq '.payload | if type == "string" then fromjson else . end | .fingerprint // empty') || API_OK=false
+              fi
+            fi
+          else
+            API_OK=false
+          fi
+          # The scripts come from the workflow's commit, not from the tag: a tag delivered again by hand may be older than they are.
+          for SCRIPT in check-backend-release.sh release-route.sh; do
+            git show "$GITHUB_SHA:.github/scripts/$SCRIPT" >"$RUNNER_TEMP/$SCRIPT"
+          done
+          BACKEND=$(sh "$RUNNER_TEMP/check-backend-release.sh" "$TAG")
+          RESULT=$(sh "$RUNNER_TEMP/release-route.sh" "$FINGERPRINT" "$RECORDED" "$BACKEND" "$API_OK")
+          echo "$RESULT" >>"$GITHUB_OUTPUT"
+          {
+            echo "### $TAG: $RESULT"
+            echo "- Fingerprint: \`$FINGERPRINT\`"
+            echo "- Registrado: \`${RECORDED:-ninguno}\`"
+            echo "- Backend: \`$BACKEND\`, API de GitHub respondió: \`$API_OK\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  update:
+    name: Publish OTA update to production
+    needs: route
+    if: needs.route.outputs.route == 'update'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm install --global "eas-cli@$EAS_CLI_VERSION"
+      - name: Publish the update
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_RELEASE_TOKEN }}
+        run: |
+          eas update --channel production --environment production --platform android --message "$TAG" --json --non-interactive >"$RUNNER_TEMP/update.json"
+          cat "$RUNNER_TEMP/update.json"
+      # The update is already published here: a red job means phones with the recorded build will not receive it.
+      - name: Check the published runtime
+        shell: bash
+        env:
+          FINGERPRINT: ${{ needs.route.outputs.fingerprint }}
+        run: |
+          if ! jq -e --arg fp "$FINGERPRINT" 'length > 0 and all(.[]; .runtimeVersion == $fp)' "$RUNNER_TEMP/update.json" >/dev/null; then
+            echo "::error::El runtime publicado no es el fingerprint registrado ($FINGERPRINT). Revisa docs/release/github-release-runbook.md."
+            exit 1
+          fi
+
+  build:
+    name: Build and upload to Play internal testing
+    needs: route
+    if: needs.route.outputs.route == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      # Google Play requires API level 36 or higher (AGENTS.md, Google Play requirements).
+      - name: Check targetSdkVersion
+        shell: bash
+        run: |
+          VERSIONS=node_modules/react-native/gradle/libs.versions.toml
+          TARGET=$(grep -E '^targetSdk *= *"[0-9]+"' "$VERSIONS" | grep -Eo '[0-9]+') || TARGET=
+          if ! [[ "$TARGET" =~ ^[0-9]+$ ]] || [ "$TARGET" -lt 36 ]; then
+            echo "::error::targetSdkVersion «$TARGET» en $VERSIONS: Google Play exige 36 o más."
+            exit 1
+          fi
+      - run: npm install --global "eas-cli@$EAS_CLI_VERSION"
+      # The managed credentials are downloaded from EAS with the token; the versionCode stays remote (eas.json, autoIncrement).
+      - name: Build the app bundle
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_RELEASE_TOKEN }}
+        run: eas build --local --platform android --profile production --non-interactive --output "$RUNNER_TEMP/app.aab"
+      # Before the upload, so the bundle is there for a manual upload when Play fails.
+      - name: Keep the app bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aab-${{ env.TAG }}
+          path: ${{ runner.temp }}/app.aab
+          retention-days: 7
+          if-no-files-found: error
+      - run: sudo gem install fastlane --version "$FASTLANE_VERSION" --no-document
+      - name: Upload to Google Play internal testing
+        env:
+          # fastlane reads the option json_key_data from this variable, so the key never shows up in the command line.
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          FASTLANE_SKIP_UPDATE_CHECK: '1'
+          FASTLANE_OPT_OUT_USAGE: '1'
+        run: >-
+          fastlane run upload_to_play_store
+          aab:"$RUNNER_TEMP/app.aab"
+          package_name:com.fatherapps.swimcro
+          track:internal
+          release_status:completed
+          skip_upload_apk:true
+          skip_upload_metadata:true
+          skip_upload_changelogs:true
+          skip_upload_images:true
+          skip_upload_screenshots:true
+      # Only after a successful upload: this record is what lets a later release go out as an OTA update.
+      - name: Record the uploaded build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT: ${{ needs.route.outputs.fingerprint }}
+        run: |
+          DEPLOYMENTS="repos/$GITHUB_REPOSITORY/deployments"
+          ID=$(jq -n --arg ref "$(git rev-parse HEAD)" --arg fp "$FINGERPRINT" --arg tag "$TAG" \
+            '{ref: $ref, environment: "android-build-record", description: $tag, payload: {fingerprint: $fp}, auto_merge: false, required_contexts: []}' |
+            gh api "$DEPLOYMENTS" --input - --jq .id)
+          gh api "$DEPLOYMENTS/$ID/statuses" -f state=success >/dev/null
