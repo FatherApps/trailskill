@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
+import { t as translate } from '../../../core/i18n';
 import { createInMemoryIdentityDocumentRepository } from '../../accounts';
 import { createInMemoryOfficialSearchRepository, type ImportSource, type ImportSourcesRepository } from '../data/officialSearch';
 import { createInMemoryTournamentCatalogRepository, type TournamentCatalogEntry } from '../data/tournamentCatalog';
@@ -777,6 +778,8 @@ describe('TournamentImportContainer, tournaments of the live source', () => {
       'Festival En Vivo Dos, 9 may 2026 – 10 may 2026',
       'Copa En Vivo Uno, 1 feb 2026',
     ]);
+    // The label is a translation, not text joined in code.
+    expect(translate('results_import.tournament.live.row_label', { name: 'Copa En Vivo Uno', dates: '1 feb 2026' })).toBe('Copa En Vivo Uno, 1 feb 2026');
     expect(screen.getByLabelText('Dirección del torneo')).toBeOnTheScreen();
     expect(s.search.listings).toEqual([{ athleteId: 'athlete-1', year: 2026 }]);
   });

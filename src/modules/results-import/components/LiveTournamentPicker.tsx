@@ -67,7 +67,7 @@ export function LiveTournamentPicker({ athleteName, years, year, onChangeYear, l
           <Pressable
             key={tournament.sourceUrl}
             accessibilityRole="button"
-            accessibilityLabel={`${tournament.name}, ${liveTournamentDates(tournament)}`}
+            accessibilityLabel={t('results_import.tournament.live.row_label', { name: tournament.name, dates: liveTournamentDates(tournament) })}
             onPress={() => onPick(tournament)}
             style={{ backgroundColor: colors['surface-1'], padding: space[3], gap: space[1], borderWidth: 1, borderColor: colors['border-strong'] }}
           >
