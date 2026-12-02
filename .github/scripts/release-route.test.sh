@@ -12,8 +12,8 @@ NL='
 PASSED=0
 FAILED=0
 
-# check <name> <expected route> <script arguments...>: the output must be exactly that line and the exit code 0.
-check() {
+# check_raw <name> <expected route> <script arguments...>: the output must be exactly that line and the exit code 0.
+check_raw() {
   name=$1 want=route=$2
   shift 2
   got=$(sh "$ROUTE" "$@" 2>/dev/null)
@@ -23,6 +23,13 @@ check() {
   else
     FAILED=$((FAILED + 1)); printf 'FAIL %s: got "%s" (exit %s), want "%s"\n' "$name" "$got" "$code" "$want"
   fi
+}
+
+# check <name> <expected route> <the four route inputs...>: the tag is the newest release tag.
+check() {
+  name=$1 want=$2
+  shift 2
+  check_raw "$name" "$want" "$@" v1.2.3 v1.2.3
 }
 
 check 'same fingerprint, no backend change, API answered' update "$FP" "$FP" force_build=false true
@@ -44,9 +51,23 @@ check 'API did not answer' build "$FP" "$FP" force_build=false false
 check 'empty API flag' build "$FP" "$FP" force_build=false ''
 check 'strange API flag' build "$FP" "$FP" force_build=false yes
 
-check 'no arguments' build
-check 'missing argument' build "$FP" "$FP" force_build=false
-check 'extra argument' build "$FP" "$FP" force_build=false true extra
+# An older tag must never take the update route: its older JavaScript would reach phones that have the newer release.
+check_raw 'older tag that would update is blocked' blocked "$FP" "$FP" force_build=false true v1.2.2 v1.2.3
+check_raw 'older minor tag that would update is blocked' blocked "$FP" "$FP" force_build=false true v1.1.9 v1.2.3
+check_raw 'numeric, not text, order: v1.9.0 is older than v1.10.0' blocked "$FP" "$FP" force_build=false true v1.9.0 v1.10.0
+check_raw 'newest tag still updates' update "$FP" "$FP" force_build=false true v1.10.0 v1.10.0
+check_raw 'older tag with a different fingerprint builds as before' build "$FP" "$OTHER" force_build=false true v1.2.2 v1.2.3
+check_raw 'older tag with a backend change builds as before' build "$FP" "$FP" force_build=true true v1.2.2 v1.2.3
+check_raw 'older tag, API did not answer, builds' build "$FP" "$FP" force_build=false false v1.2.2 v1.2.3
+check_raw 'no newest tag known' build "$FP" "$FP" force_build=false true v1.2.3 ''
+check_raw 'no tag' build "$FP" "$FP" force_build=false true '' v1.2.3
+check_raw 'tag is not a release tag' build "$FP" "$FP" force_build=false true v1.2.3+ota.1 v1.2.3+ota.1
+check_raw 'newest is not a release tag' build "$FP" "$FP" force_build=false true v1.2.3 latest
+check_raw 'two lines in the tag' build "$FP" "$FP" force_build=false true "v1.2.3${NL}v1.2.4" v1.2.3
+
+check_raw 'no arguments' build
+check_raw 'missing argument' build "$FP" "$FP" force_build=false true v1.2.3
+check_raw 'extra argument' build "$FP" "$FP" force_build=false true v1.2.3 v1.2.3 extra
 
 printf '%s passed, %s failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

@@ -93,14 +93,20 @@ jobs:
             git show "$GITHUB_SHA:.github/scripts/$SCRIPT" >"$RUNNER_TEMP/$SCRIPT"
           done
           BACKEND=$(sh "$RUNNER_TEMP/check-backend-release.sh" "$TAG")
-          RESULT=$(sh "$RUNNER_TEMP/release-route.sh" "$FINGERPRINT" "$RECORDED" "$BACKEND" "$API_OK")
+          NEWEST=$(git tag --list | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          RESULT=$(sh "$RUNNER_TEMP/release-route.sh" "$FINGERPRINT" "$RECORDED" "$BACKEND" "$API_OK" "$TAG" "$NEWEST")
           echo "$RESULT" >>"$GITHUB_OUTPUT"
           {
             echo "### $TAG: $RESULT"
             echo "- Fingerprint: \`$FINGERPRINT\`"
             echo "- Registrado: \`${RECORDED:-ninguno}\`"
             echo "- Backend: \`$BACKEND\`, API de GitHub respondió: \`$API_OK\`"
+            echo "- Etiqueta más nueva: \`$NEWEST\`"
           } >>"$GITHUB_STEP_SUMMARY"
+          if [ "$RESULT" = route=blocked ]; then
+            echo "::error::$TAG no es la etiqueta de release más nueva ($NEWEST): publicarla como OTA enviaría JavaScript más viejo a los teléfonos actuales. No se entrega nada."
+            exit 1
+          fi
 
   update:
     name: Publish OTA update to production

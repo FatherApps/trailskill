@@ -7,7 +7,7 @@ Every step here is for the maintainer. Agents never run the workflow, build, upl
 ## How a tag is delivered
 
 1. `route` (no secrets) computes the Android fingerprint of the tag and reads the newest GitHub deployment of the environment `android-build-record`.
-2. The route is `update` only when all three hold: that deployment ends in `success` and records the same fingerprint, [`check-backend-release.sh`](../../.github/scripts/check-backend-release.sh) says `force_build=false`, and the GitHub API answered. In every other case the route is `build`. The job summary shows the inputs and the result.
+2. The route is `update` only when all three hold: that deployment ends in `success` and records the same fingerprint, [`check-backend-release.sh`](../../.github/scripts/check-backend-release.sh) says `force_build=false`, and the GitHub API answered. In every other case the route is `build`. The job summary shows the inputs and the result. If the tag is not the newest `vX.Y.Z` tag of the repository (`sort -V`), the `update` route is replaced by `blocked`: the job fails with an error and delivers nothing.
 3. `update` publishes the OTA update to the `production` channel, then fails if the published runtime is not the recorded fingerprint. The update is **already published** when that check fails: read both values, and undo it with `eas update:rollback`.
 4. `build` checks `targetSdkVersion` (36 or higher), builds the bundle on the runner with `eas build --local`, keeps the `.aab` as a run artifact for 7 days, uploads it to the Play **internal testing** track with fastlane, and only then records the deployment `android-build-record` with `{"fingerprint": "<hash>"}`.
 
@@ -28,12 +28,13 @@ Merge it only after steps 1 to 4. Otherwise the next tag turns red and delivers 
 
 ## Delivering an existing tag again
 
-**Run workflow** applies the same rule to the tag you type. It does not know whether a newer release is already out: **delivering an older tag can take the `update` route and send its older JavaScript to the phones that have the newer one.** Run it only for the newest release tag.
+**Run workflow** applies the same rule to the tag you type. An older tag that would take the `update` route **fails** (`route=blocked`) instead of sending its older JavaScript to the phones that have the newer release. Nothing is delivered and nothing is recorded. An older tag whose fingerprint differs from the record, or that has a backend change, still takes the `build` route as any other tag: do not run it unless you want that old code in internal testing.
 
 A tag must be exactly `vX.Y.Z`; anything else fails before the checkout. A tag from before this change can be delivered: the route scripts come from the branch the run starts from.
 
 ## When a delivery fails
 
+- **`route` job red:** an error of the GitHub API or of the backend check inside the route step turns the job red, and nothing is delivered. Re-run the job. (A call that fails in the record reading alone is not an error: the route is `build`.)
 - **Upload to Play failed:** nothing was recorded. Download the artifact `aab-vX.Y.Z` from the run and upload it by hand to internal testing, or re-run the failed jobs, which builds again with a new `versionCode`.
 - **After a manual upload**, there is still no record, so the next release builds again. That is the safe side.
 - **Record step failed after a good upload:** the same, the next release builds. Do not re-run the job only to record it, because it uploads another build.
@@ -56,6 +57,7 @@ Known and accepted:
 
 - The Expo token can download the upload key. The environment `release` and the tag ruleset protect it.
 - `npm ci` runs in the same jobs as the secrets, and `eas build --local` installs packages again inside the step that holds the Expo token. Each secret is passed only to the step that uses it.
+- The build record is a GitHub deployment of the environment `android-build-record`: anyone with `deployments: write` on the repository could create one and make the next release go out as an OTA update. Keep that permission to the maintainer.
 - The repository is public, so any signed-in GitHub user can download the `.aab` artifact while it exists.
 - The deliveries of v0.18.0 and v0.19.x are still pending, and the EAS workflow stays active until the merge.
 
