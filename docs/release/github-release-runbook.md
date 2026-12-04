@@ -1,6 +1,6 @@
 # Release delivery from GitHub Actions: maintainer runbook
 
-[`.github/workflows/release.yml`](../../.github/workflows/release.yml) delivers every release tag `vX.Y.Z`, hotfixes included, and never a manual OTA tag `vX.Y.Z+ota.N` (#1505). It replaces the EAS workflow and the release watcher. Where [`docs/RELEASING.md`](../RELEASING.md) still describes those, this runbook wins until that document is rewritten.
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml) delivers every release tag `vX.Y.Z`, hotfixes included, and never a manual OTA tag `vX.Y.Z+ota.N` (#1505). It replaces the EAS workflow and the release watcher. This pull request removes the EAS workflow and the watcher. [`docs/RELEASING.md`](../RELEASING.md) describes the release flow, and this runbook holds the maintainer's one-time setup and the operational detail.
 
 Every step here is for the maintainer. Agents never run the workflow, build, upload, publish, or touch secrets, signing or Play Console.
 
@@ -59,7 +59,7 @@ Known and accepted:
 - `npm ci` runs in the same jobs as the secrets, and `eas build --local` installs packages again inside the step that holds the Expo token. Each secret is passed only to the step that uses it.
 - The build record is a GitHub deployment of the environment `android-build-record`: anyone with `deployments: write` on the repository could create one and make the next release go out as an OTA update. Keep that permission to the maintainer.
 - The repository is public, so any signed-in GitHub user can download the `.aab` artifact while it exists.
-- The deliveries of v0.18.0 and v0.19.x are still pending, and the EAS workflow stays active until the merge.
+- The deliveries of v0.18.0 and v0.19.x are still pending, and this pull request removes the EAS workflow. Once the setup steps are done, deliver those tags with **Run workflow**. An older tag that would take the `update` route is `blocked`, as described above for **Run workflow**.
 
 ## Pinned versions
 
