@@ -54,7 +54,7 @@ check 'strange API flag' build "$FP" "$FP" force_build=false yes
 # An older tag must never take the update route: its older JavaScript would reach phones that have the newer release.
 check_raw 'older tag that would update is blocked' blocked "$FP" "$FP" force_build=false true v1.2.2 v1.2.3
 check_raw 'older minor tag that would update is blocked' blocked "$FP" "$FP" force_build=false true v1.1.9 v1.2.3
-check_raw 'numeric, not text, order: v1.9.0 is older than v1.10.0' blocked "$FP" "$FP" force_build=false true v1.9.0 v1.10.0
+check_raw 'a tag that differs from the newest one is blocked (v1.9.0 against v1.10.0)' blocked "$FP" "$FP" force_build=false true v1.9.0 v1.10.0
 check_raw 'newest tag still updates' update "$FP" "$FP" force_build=false true v1.10.0 v1.10.0
 check_raw 'older tag with a different fingerprint builds as before' build "$FP" "$OTHER" force_build=false true v1.2.2 v1.2.3
 check_raw 'older tag with a backend change builds as before' build "$FP" "$FP" force_build=true true v1.2.2 v1.2.3
