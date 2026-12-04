@@ -11,14 +11,14 @@ Store and tooling rules change. Each requirement below links its official source
 - The user-visible version follows [Semantic Versioning](https://semver.org/) in `expo.version`: `MAJOR.MINOR.PATCH`.
   - PATCH: fixes only. MINOR: new features. MAJOR: changes that break users or stored data.
   - The pilot stays on `0.y.z` until the maintainer declares `1.0.0`.
-- The Android `versionCode` is managed by EAS, never edited by hand: `cli.appVersionSource` is `"remote"` in `eas.json` and the production profile sets `autoIncrement: true`. ([Expo: app version management](https://docs.expo.dev/build-reference/app-versions/))
+- The Android `versionCode` is managed by EAS, never edited by hand: `cli.appVersionSource` is `"remote"` in `eas.json` and the production profile sets `autoIncrement: true`. The release workflow builds on the GitHub runner, and the `versionCode` stays on EAS. ([Expo: app version management](https://docs.expo.dev/build-reference/app-versions/))
 - Every store build and every OTA update is traceable to a Git tag:
   - release: lightweight tag `vX.Y.Z`, created by release-please when its release pull request merges ([Standard release](#standard-release-from-main)). Pushing it starts the release workflow, which delivers it as a Play build or as an OTA update (below)
   - manual OTA fix on top of a release: `vX.Y.Z+ota.N`, a manual annotated tag that never starts the workflow ([OTA tags](#tags))
 
 ### A version delivered by OTA
 
-`vX.Y.Z` is the version of the release, whichever way it is delivered. When the release workflow finds a production build with the same fingerprint, it publishes an OTA update (message `vX.Y.Z`) instead of a new build. Then:
+`vX.Y.Z` is the version of the release, whichever way it is delivered. When the tag has the fingerprint recorded for the last build uploaded to Play (the GitHub deployment [`android-build-record`](#standard-release-from-main)) and no backend change, the release workflow publishes an OTA update (message `vX.Y.Z`) instead of a new build. Then:
 
 - The native `versionName` on the phones stays the one of the last store build: with the default `balanced` fingerprint preset a version bump does not change the fingerprint, so the build keeps its runtime. ([Expo: fingerprint presets](https://docs.expo.dev/versions/latest/sdk/fingerprint.md#fingerprintpreset))
 - The minimum-version gate (#1189) compares `Application.nativeApplicationVersion` (`src/modules/settings/screens/VersionGate.tsx:38`), which is that native version. `app_versions.min_version` and `app_versions.latest_version` must only ever hold versions **of store builds**, never a version that was delivered by OTA: the gate would block people who already run that code.
@@ -60,7 +60,7 @@ Once PROD exists, a release goes in this order and never in another:
 
 1. **Tag.** `vX.Y.Z` on the merge commit of the release pull request. release-please creates it when that pull request merges ([Standard release](#standard-release-from-main)).
 2. **Migrate PROD from the tag.** The backend always goes first. PROD deploys from the tag, through the `production` branch ([mechanism and rollback](deploy/prod-deploy-compose.md)); read the `migrate` log and confirm it exited 0. If the release changes an Edge Function, deliver it too, as in [Edge Functions](../deploy/README.md#edge-functions).
-3. **Delivery from the same tag.** The release workflow builds and submits (or publishes the OTA update) from the tag ([Standard release](#standard-release-from-main)). It starts when the tag is pushed, so once PROD exists it must wait for step 2: the cut to PROD (#1120) adds a `require-approval` job (pre-packaged, no parameters) before `update` and `build`. The maintainer approves it in the run on expo.dev after migrating PROD from the tag. Today there is no gate, because PROD does not exist and the builds use QA.
+3. **Delivery from the same tag.** The release workflow builds and uploads (or publishes the OTA update) from the tag ([Standard release](#standard-release-from-main)). It starts when the tag is pushed, so once PROD exists it must wait for step 2: the cut to PROD (#1120) adds a maintainer approval before `update` and `build`, given after migrating PROD from the tag. Today there is no gate, because PROD does not exist and the builds use QA.
 4. **Smoke test, then promote** through the tracks.
 
 Why the backend first, and what that demands of migrations:
@@ -75,7 +75,7 @@ The first time, the Play build changes backend from QA to PROD (#1120). Precondi
 
 1. **Confirm PROD is ready**: its services are healthy, its first school administrator exists (#1118), and `APPLY_SEED` is `false`.
 2. **Change the EAS values.** In the EAS interface, replace the three `production` values with the PROD ones (`swimcro-api`, `swimcro-sync`, and the anon key issued for PROD). `preview` and test builds stay on QA. The maintainer confirms in #1120, in writing and without transcribing the values, that the environment holds PROD values.
-3. **Add the approval gate, then tag, migrate PROD, deliver** in the [order above](#order-for-each-version). The cut adds the `require-approval` job to `.eas/workflows/release.yml` before it can run with PROD values; the release workflow then submits to the **Internal testing** track.
+3. **Add the approval gate, then tag, migrate PROD, deliver** in the [order above](#order-for-each-version). The cut adds the approval gate to [`release.yml`](../.github/workflows/release.yml) before it can run with PROD values; the release workflow then uploads to the **Internal testing** track.
 4. **Smoke test on a phone, internal team only** ([Release checklist](#release-checklist)): sign in with Google and with the emailed code, sync, and invite a coach. QA accounts do not exist in PROD and register again; check that a QA account cannot sign in to PROD.
 5. **Record the result** in #1120 (evidence without personal data).
 
@@ -90,42 +90,44 @@ Real families are **not** invited to PROD until an off-server backup and a teste
 1. All pull requests for the release are merged and `main` is green.
 2. Review the release pull request that release-please keeps open: the version, and the `CHANGELOG.md` entries. Its title must stay `chore(release): vX.Y.Z`. Squash-merge it (maintainer).
 3. Merging creates the lightweight tag `vX.Y.Z` on the merge commit and the GitHub Release with the changelog notes. Nobody tags by hand.
-4. Pushing the tag starts the **release workflow**, [`.eas/workflows/release.yml`](../.eas/workflows/release.yml), made of pre-packaged Expo jobs plus one custom job (`backend_changes`), Android only ([Expo: pre-packaged jobs](https://docs.expo.dev/eas/workflows/pre-packaged-jobs/)). Merging a normal pull request never starts it. It runs these jobs:
-   - `fingerprint`: computes the Android fingerprint of the tag.
-   - `backend_changes` (the only custom job, #1289): runs [`.github/scripts/check-backend-release.sh`](../.github/scripts/check-backend-release.sh) (tests: `sh .github/scripts/check-backend-release.test.sh`) and outputs `force_build`. It is `true` when anything under `supabase/migrations/`, `supabase/functions/` or `powersync/` changed between the tag and the previous release tag reachable from it (`v*`, never `vX.Y.Z+ota.N`). The script fails closed; if the job itself fails, `update` and `build` are skipped and nothing is delivered (the run turns red, and release-watch reports it). `eas/checkout` makes a shallow clone, so the step first fetches the history and tags; if the history, the previous tag or the diff is missing, `force_build` is `true`.
-   - `get_build` (`get-build`): looks for a production build with that fingerprint.
-   - `update` runs only when `get_build` found a build **and** `force_build` is not `true`: it publishes an OTA update to the `production` channel from the EAS `production` environment, with the message `vX.Y.Z` ([A version delivered by OTA](#a-version-delivered-by-ota)).
-   - `build` runs when `get_build` found no build (native code changed, or the first release after #1188, because the 0.1.0 build has no `expo-updates`) **or** `force_build` is `true`: it makes the production build, and `submit` sends it to the Internal testing track (`submit.production.android` in `eas.json`). A backend change builds even when the fingerprint matches.
-   - A tag `vX.Y.Z+ota.N` never starts it. A manual hotfix tag `vX.Y.Z` on `release/X.Y` does, because it is a release.
+4. Pushing the tag starts the **release workflow**, [`.github/workflows/release.yml`](../.github/workflows/release.yml), on GitHub Actions, Android only. Merging a normal pull request never starts it, and neither does a tag `vX.Y.Z+ota.N`. A manual hotfix tag `vX.Y.Z` on `release/X.Y` does, because it is a release. Its [jobs](#release-workflow-jobs) pick one route.
 5. Migrate PROD from the tag, once PROD exists, before the workflow delivers ([Order for each version](#order-for-each-version)). Until the cut, the build uses QA, which already migrated when its pull requests merged.
-6. Follow the run on expo.dev, and check which route it took (the GitHub workflow [`release-watch.yml`](../.github/workflows/release-watch.yml) also reports it, see below): `update`, or `build` then `submit`. A failed build or submit reaches no user. Recover on expo.dev with **Re-run workflow** → **Re-run from failed jobs**, which reuses the successful build and retries only the failed job ([Expo: re-run a workflow](https://docs.expo.dev/eas/workflows/manage-workflow-runs/#re-run-a-workflow)). **Never use "Re-run all jobs" (or `eas workflow:run`) after a build that succeeded but whose submit failed:** `get_build` would find that never-submitted build, the run would take the OTA route and finish green, and no phone would receive the store bundle.
+6. Follow the run in the repository's **Actions** tab. The job summary of `route` shows the route and its inputs. If it turns red, see [When a delivery fails](#when-a-delivery-fails).
 7. Run the smoke test (see [Release checklist](#release-checklist)). After a build, use an internal-track install; after an OTA update, restart the app on a phone with the previous build.
 8. After a build, promote in Play Console: internal → closed (pilot) → production with a staged rollout. See [Tracks](#tracks).
 
-**Release watch (#1275).** The same tag push also starts the GitHub workflow [`release-watch.yml`](../.github/workflows/release-watch.yml). It reads EAS, read-only, with `eas workflow:runs --json`, and looks for the `release.yml` run whose commit is the tag's commit. It never starts, re-runs or cancels anything on EAS. The job turns **red** when no run appears within 15 minutes (the delivery never started), when the run ends in `FAILURE` or `CANCELED`, when `EXPO_TOKEN` is missing, or when EAS cannot be read three times in a row. It turns **green** when the run ends in `SUCCESS`, or when it started and is still running after 45 minutes (with a warning: follow its end on expo.dev). The reason is in the job summary, in Spanish. To check a tag that already exists (for example `v0.6.0`): Actions → **Release watch** → **Run workflow**, with the tag. A red job only reports: recover the delivery on expo.dev as in step 6. The logic is [`.github/scripts/check-eas-release.sh`](../.github/scripts/check-eas-release.sh) (tests: `bash .github/scripts/check-eas-release.test.sh`). It needs the secret `EXPO_TOKEN` ([One-time setup](#one-time-setup-maintainer)).
+### Release workflow jobs
 
-**Accepted risk.** The OTA route skips the internal track and reaches every pilot user at once, at 100 % (the maintainer chose this on 2026-11-19). Two checks protect it: the fingerprint (JavaScript-only changes) and `backend_changes` (no migrations, functions or sync rules since the previous release). Undo it with [Roll back an automatic OTA](#roll-back-an-automatic-ota).
+`route` runs first, and then at most one of `update` and `build`. `eas-cli` (`27.11.0`) and fastlane (`2.242.0`) are pinned at the top of the workflow. fastlane is installed only on the runner (`gem install`): there is no `Gemfile` and nothing in `package.json`.
 
-**Production builds come only from this workflow.** `get-build` matches any production build with the same fingerprint. A production build that was never submitted, whether hand-made or left by a run whose submit failed, would make a later release (or a full re-run) publish an OTA update for a runtime nobody installed. Never run `eas build --profile production` by hand, and finish a failed submit with "Re-run from failed jobs". `get_build` does not use `wait_for_in_progress`, so two tags with the same new fingerprint pushed close together would each build and submit (a duplicate, harmless).
+- **`route`** (no secrets) accepts only a tag `vX.Y.Z`, computes the Android fingerprint of the tag (`expo-updates fingerprint:generate`), reads the build record, runs [`check-backend-release.sh`](../.github/scripts/check-backend-release.sh) (tests: `sh .github/scripts/check-backend-release.test.sh`) and applies [`release-route.sh`](../.github/scripts/release-route.sh) (tests: `sh .github/scripts/release-route.test.sh`).
+  - The **build record** is the newest GitHub deployment of the environment `android-build-record`, and counts only when its newest status is `success`. It holds the fingerprint of the last build uploaded to Play.
+  - The backend check (#1289) says `force_build=true` when anything under `supabase/migrations/`, `supabase/functions/` or `powersync/` changed between the tag and the previous release tag reachable from it (`v*`, never `vX.Y.Z+ota.N`), and also when the history, the previous tag or the diff is missing.
+- **The route rule.** `update` only when all three hold: the tag's fingerprint equals the recorded one, the backend check says `force_build=false`, and the GitHub API answered. In every other case the route is `build`: native code changed, the backend changed, the record could not be read, or there is no record yet (so the first run builds). One exception: when all three hold but the tag is not the newest `vX.Y.Z` tag, the route is `blocked`; the job fails and nothing is delivered, so older JavaScript never reaches phones that have a newer release.
+- **`update`** publishes an OTA update to the `production` channel from the EAS `production` environment, with the message `vX.Y.Z` ([A version delivered by OTA](#a-version-delivered-by-ota)). The job then turns **red** if the published runtime is not the recorded fingerprint. The update is already published at that point.
+- **`build`** first fails if the `targetSdk` that React Native sets is below 36 ([Google Play requirements](../AGENTS.md#google-play-requirements)). It then builds the bundle on the runner with `eas build --local`, keeps the `.aab` as the run artifact `aab-vX.Y.Z` for 7 days, uploads it to the **Internal testing** track with fastlane `upload_to_play_store`, and only after a successful upload records the deployment `android-build-record` with the fingerprint.
 
-### First run: `v0.2.0` never ran and `v0.3.0` failed
+**Delivering a tag again.** Actions → **Release** → **Run workflow** (`workflow_dispatch`) from `main`, with the input `tag`. The same rule applies. An older tag that would publish an OTA update is `blocked`; an older tag that takes the `build` route still builds and uploads that old code, so do not run it unless you want it in internal testing.
 
-- **`v0.2.0`** (merge commit `90850ff`) was pushed before `.eas/workflows/release.yml` reached `main`, so it started nothing, and it never will. Its tree has no workflow file and no `submit.production.android` in `eas.json`.
-- **`v0.3.0`** (`42a8595`) did start the workflow (2026-11-19) and failed in the `fingerprint` job, step «Generate fingerprints», before any other job: nothing was built, submitted or published, so there is nothing to clean up. Observed log line: `Project config: Owner of project identified by "extra.eas.projectId" (fatherapps-teams-co) does not match owner specified in the "owner" field (fatherapps)`, then `Error: fingerprint:generate command failed.` The cause is the old `owner: 'fatherapps'` that the tag still carries; the project moved to the organization `fatherapps-teams-co` and the fix is the `owner` change in `app.config.ts`. `fingerprint:generate` passes locally for both platforms, because this check needs the Expo account: the failure only shows on EAS. After the fix, `owner` and `extra.eas.projectId` agree (`app.config.ts` is the only place that sets either).
-- A re-run of the `v0.3.0` run, from failed jobs or all jobs, reuses the tag's files, so it fails again for the same reason.
+The maintainer's [release runbook](release/github-release-runbook.md) holds the first-run checks and the risks that are still unverified.
 
-The workflow is **Android only**: every job that delivers something (`get_build`, `update`, `build`, `submit`) is Android. The pre-packaged `fingerprint` job has no platform option (its only parameter is `unstable_skip_cng_check`; its outputs are `android_fingerprint_hash` and `ios_fingerprint_hash`), so it computes the iOS fingerprint too, and the workflow ignores it. ([Expo: fingerprint job](https://docs.expo.dev/eas/workflows/pre-packaged-jobs/#fingerprint)) Nothing is built or published for iOS.
+### When a delivery fails
 
-Facts about manual runs, checked with `git ls-tree` and `git show` on the tags and against the [Expo docs](https://docs.expo.dev/eas/cli/#eas-workflowrun-file):
-- `eas workflow:run FILE` packages and uploads the **local project directory** unless `--ref` is given, and the run then has no branch or commit. `--ref` is documented only as «Git reference to run the workflow on»; the docs do not say whether the workflow file is then read from that ref. Without flags the run has `github.event_name` `workflow_dispatch` and the rest of the `github` context is empty; with both `--git-branch` and `--git-commit-hash`, `event_name` is `push` and `ref`, `ref_name` and `ref_type` come from that branch, but the run still uses the uploaded files ([Expo: `github` context](https://docs.expo.dev/eas/workflows/syntax/#github), [Expo: runs started from EAS CLI](https://docs.expo.dev/eas/workflows/manage-workflow-runs/#show-the-branch-and-commit-of-a-run-started-from-eas-cli)). Manual runs are documented for the CLI and the REST API; the docs describe no «Run workflow» button (the dashboard only re-runs an existing run).
-- Until the `owner` fix is on `main`, `main` has the same code as `v0.3.0` and the same wrong `owner`, so a manual run from it fails the same way. After the fix, `main` is `v0.3.0` plus that fix (`git log v0.3.0..origin/main`), with no native change in between.
-- A manual run does not follow «build from the tag»: from a checkout of a tag it uses that tag's files (the `v0.3.0` ones fail on `owner`, the `v0.2.0` ones lack the workflow); from `main` it builds `main`. Only the maintainer creates or moves tags.
+- **`route` red:** nothing was delivered. Re-run the job. A `blocked` route stays red: deliver the newest tag instead.
+- **`update` red on the runtime check:** the update is already published, and phones with the recorded build will not receive it. Compare both values and [roll it back](#roll-back-an-automatic-ota).
+- **Upload to Play failed:** nothing was recorded. Download the artifact `aab-vX.Y.Z` and upload it by hand to Internal testing, or **Re-run failed jobs**, which builds again with a new `versionCode`.
+- **After a manual upload, or when only the record step failed:** there is no record, so the next release builds again. That is the safe side. Do not re-run the job only to record it: it uploads another build.
 
-Options for the maintainer once the `owner` fix is on `main` (agents run none of them):
+**Rolling back the delivery pipeline.** Reverting the pull request of #1505 restores the EAS workflow and the release watcher. The upload keystore and the `versionCode` never left EAS. If the maintainer already deleted the watcher's `EXPO_TOKEN` secret, the watcher needs a new one.
 
-1. **Wait for the next release-please release** (recommended). The `owner` fix is a `fix(...)` commit, so release-please opens a PATCH release; its tag carries the workflow and the right `owner`, the first run is the normal tag push, and every rule here holds. Nothing is lost: neither `v0.2.0` nor `v0.3.0` reached Play, and 0.1.0 stays on the internal track.
-2. **Run it by hand against `main`**, accepting that the build is `main` and not a tag: `eas workflow:run .eas/workflows/release.yml --git-branch main --git-commit-hash "$(git rev-parse HEAD)"` from an up-to-date checkout of `main` (with both flags, `github.ref_name` is `main`). Record the commit that was built in the release notes. A manual run has no tag, so an OTA update would carry the message `main`, not `vX.Y.Z`; the route (`get_build`) does not depend on the `github` context and does not change. The first run takes the build route anyway, because no build has the new fingerprint.
-3. Move or create a tag: not an option for agents, and moving a release tag would break the rule that the tag is the merge commit of the release pull request.
+**Accepted risk.** The OTA route skips the internal track and reaches every pilot user at once, at 100 % (the maintainer chose this on 2026-11-19). Two checks protect it: the fingerprint (JavaScript-only changes) and the backend check (no migrations, functions or sync rules since the previous release). Undo it with [Roll back an automatic OTA](#roll-back-an-automatic-ota).
+
+**Production builds come only from this workflow.** The route trusts only the build record, which the `build` job writes after a successful upload. Never create or delete `android-build-record` deployments by hand, and never run `eas build --profile production` by hand. The one manual step is uploading the run's `.aab` after a failed upload.
+
+### Historical: the first runs on EAS
+
+Until #1505 an EAS workflow delivered the tags. `v0.2.0` was pushed before that workflow reached `main` and started nothing; `v0.3.0` failed in its fingerprint step on a wrong `owner` in `app.config.ts`. Neither reached Play.
+
 
 The release pull request is exempt from the PR description check and from the delivery box check, only when its head branch is `release-please--branches--main--components--trailskill` and its title is `chore(release): vX.Y.Z`; it always needs a Play build ([`CONTRIBUTING.md`](../CONTRIBUTING.md#required-checks)). Every other check runs on it unchanged.
 
@@ -136,7 +138,7 @@ The release pull request is exempt from the PR description check and from the de
   1. Fix on `main` first through a normal pull request.
   2. Create the release branch from the published tag, if it does not exist: `git switch -c release/X.Y vX.Y.Z`.
   3. Cherry-pick the fix into a branch based on `release/X.Y` and open a pull request into `release/X.Y`.
-  4. Tag `vX.Y.(Z+1)` on `release/X.Y` by hand and push it: the [release workflow](#standard-release-from-main) delivers it like any release. release-please runs only on `main`, so hotfix tags stay manual.
+  4. Tag `vX.Y.(Z+1)` on `release/X.Y` by hand and push it: the [release workflow](#standard-release-from-main) delivers it like any release. release-please runs only on `main`, so hotfix tags stay manual. A tag push reads the workflow from the tagged commit: if the release branch is older than #1505 it has no GitHub release workflow, so deliver the tag with [Run workflow](#release-workflow-jobs) from `main`.
 - `release/X.Y` branches are protected like `main` and are deleted once the next MINOR version is in production.
 
 ## Over-the-air updates (EAS Update)
@@ -147,7 +149,7 @@ The release pull request is exempt from the PR description check and from the de
 - `expo.version` is only the user-visible version. Changing it does not change the runtime.
 - OTA is allowed **only** for JavaScript and asset changes. These always need a new Play build:
   - native code, native dependencies, permissions, or native app config;
-  - Supabase migrations (`supabase/migrations/**`), Edge Functions (`supabase/functions/**`) or anything under `powersync/` (sync rules). An OTA must not change the app's relationship with the backend. The release workflow enforces this: its `backend_changes` job forces `build` and `submit`, and skips `update`, when one of these paths changed since the previous release ([Standard release](#standard-release-from-main)). The fingerprint does not see these paths: v0.7.0 carried migrations and sync rules and still went out as an OTA update before #1289. The pull request check ([`check-ota.sh`](../.github/scripts/check-ota.sh)) is a separate, earlier guard (hardening it is #1194).
+  - Supabase migrations (`supabase/migrations/**`), Edge Functions (`supabase/functions/**`) or anything under `powersync/` (sync rules). An OTA must not change the app's relationship with the backend. The release workflow enforces this: its `route` job takes the `build` route, never `update`, when one of these paths changed since the previous release ([Standard release](#standard-release-from-main)). The fingerprint does not see these paths: v0.7.0 carried migrations and sync rules and still went out as an OTA update before #1289. The pull request check ([`check-ota.sh`](../.github/scripts/check-ota.sh)) is a separate, earlier guard (hardening it is #1194).
 - A change in what personal data the app collects or shares requires updating the Data safety form first, whatever the delivery channel.
 
 ### Channels, builds, and environments
@@ -178,7 +180,7 @@ If an update that the release workflow published breaks the app, the maintainer 
 - `eas update:rollback` on the `production` channel, or
 - `eas update:republish` of the previous update group. ([Expo: `eas update:rollback` and `eas update:republish`](https://docs.expo.dev/eas/cli/))
 
-The tag and the GitHub Release of the reverted version stay. The fix goes out as the next PATCH version through the same workflow. A failed build or submit reaches no user; recover it as in [Standard release](#standard-release-from-main), step 6.
+The tag and the GitHub Release of the reverted version stay. The fix goes out as the next PATCH version through the same workflow. A failed build or upload reaches no user; recover it as in [When a delivery fails](#when-a-delivery-fails).
 
 ### Tags
 
@@ -198,17 +200,16 @@ The 0.1.0 build on Play Internal testing predates `expo-updates`, so it has no u
 
 - **Account type and production access.** The Swimcro Play developer account is **personal**. Personal developer accounts created after 13 November 2023 must run a closed test with at least 12 testers opted in for 14 consecutive days before applying for production access. The La Academia pilot runs on the closed testing track and its testers must satisfy this requirement. ([Play Console Help](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en))
 - **Application ID.** A neutral, company-based reverse-domain ID. It cannot change after the first release; the display name can.
-- **EAS Submit credentials.** EAS submits with a Google service account key stored in EAS credentials, never in the repository. The [release workflow](#standard-release-from-main) submits with it to the internal track; the first upload (0.1.0) was manual. ([Expo: submit to Google Play](https://docs.expo.dev/submit/android/))
-- **Release workflow (#1209).** The Expo project `swimcro` lives in the Expo organization `fatherapps-teams-co` (moved from the personal `fatherapps` account on 2026-11-19; the project ID and the upload keystore did not change). Expo's GitHub app only delivers tag pushes to an organization project, which is why. Three one-time steps, done by the maintainer; agents never touch them:
-  1. **Done on 2026-11-19:** the GitHub repository is linked to the EAS project (Expo's GitHub app, base directory `/`), so that tag pushes reach EAS Workflows. Expo shows the workflow as «Unconfigured» until `.eas/workflows/release.yml` is on `main`. ([Expo: automate workflows with GitHub events](https://docs.expo.dev/eas/workflows/get-started/))
-  2. **Done on 2026-11-19:** the key of the Play service account is uploaded to the EAS credentials (it submits only to the testing tracks).
-  3. **To check:** confirm the EAS `production` environment holds the backend values the build must use (QA until the cut to PROD, #1120).
-
-  Changing `owner` in `app.config.ts` changed the Android fingerprint, measured locally with `@expo/fingerprint` 0.21.6 (the Expo docs do not list what the default preset skips). So builds made before 2026-11-19 do not match the new source. This changes nothing in practice: the 0.1.0 build has no `expo-updates`, which is already a native change, so the first release after #1188 takes the build route anyway.
+- **Release workflow (#1505).** The Expo project `swimcro` lives in the Expo organization `fatherapps-teams-co`; the upload keystore and the `versionCode` stay on EAS. The steps below are done by the maintainer, before the pull request of #1505 merges; agents never touch them. Details and order: [release runbook](release/github-release-runbook.md).
+  1. Create the GitHub environment `release` with deployment rules for the tags `v*` and the branch `main`. Both secrets below live there, not as repository secrets.
+  2. `EXPO_RELEASE_TOKEN`: the token of an Expo robot user with the lowest role that can download the Android credentials and publish updates.
+  3. `PLAY_SERVICE_ACCOUNT_JSON`: a JSON key of a Google service account limited to the testing tracks of `com.fatherapps.swimcro`. fastlane uploads with it; the first upload (0.1.0) was manual.
+  4. Add a tag ruleset that lets only the maintainer create, move and delete `v*` tags.
+  5. Confirm the EAS `production` environment holds the backend values the build must use (QA until the cut to PROD, #1120), and that no variable the build needs has `secret` visibility, which cannot be read outside EAS servers. ([Expo: environment variables](https://docs.expo.dev/eas/environment-variables/))
+  6. After the first delivery works, delete the repository secret `EXPO_TOKEN`, the token of the old release watcher.
 - **Automatic release pull request (release-please, #1202).** Two one-time steps, done by the maintainer; agents never create, read or store the token:
   1. Create a fine-grained personal access token limited to this repository, with **Contents** and **Pull requests** read and write (or a GitHub App with the same permissions), and save it as the repository secret `RELEASE_PLEASE_TOKEN`. Write down its expiry date and how to renew it (a new token, then replace the secret) in the maintainer's own notes; until the secret exists, the workflow cannot open the release pull request. A personal token is needed because pull requests and tags created with `GITHUB_TOKEN` do not start other workflows, so the checks of the release pull request would not run.
   2. Give the SHA of the commit of the 0.1.0 Play build (from the EAS build page). It goes into `release-please-config.json` as `"bootstrap-sha"`, so the first changelog starts after that build and not at the first commit. **Order matters:** merging the pull request that adds the workflow (#1203) is already its first run on `main`, and it fails without the secret; that failure is expected. Add `"bootstrap-sha"` in a small separate pull request **before** creating `RELEASE_PLEASE_TOKEN`: once the secret exists, the next push to `main` opens the first release pull request, and without the field its `CHANGELOG.md` would cover the whole history. The field is set to `67e729d3f962e00f2f97d0c95e914bddf084f9a9` (#1167), the commit of the 0.1.0 Play build, so the first changelog covers only the commits of `main` after it. The maintainer still has to create the `RELEASE_PLEASE_TOKEN` secret after this change is merged.
-- **Release watch token (#1275).** One time, done by the maintainer; agents never create, read or store the token: in expo.dev, create a robot user in the `fatherapps-teams-co` organization with the lowest role that can read workflow runs (try **Viewer** first), create an access token for it, and save it as the repository secret `EXPO_TOKEN`. Write down its expiry and how to renew it in the maintainer's own notes. Until the secret exists, [Release watch](#standard-release-from-main) turns red with «Falta el secreto EXPO_TOKEN».
 - **Target API level.** From 31 August 2026, new apps and app updates must target Android 16 (API level 36) or higher; an extension to 1 November 2026 can be requested. ([Android Developers: target API level](https://developer.android.com/google/play/requirements/target-sdk))
 
 ### Store listing and policy
@@ -330,7 +331,7 @@ The app signs in through the system browser: `supabase.auth.signInWithOAuth` wit
 
 ### 6. Build the AAB
 
-> **Historical: this step and the next were only for the 0.1.0 build, which is already on Play. Do not repeat them.** Production builds come only from the [release workflow](#standard-release-from-main): a production build made by hand and never submitted would be matched by `get_build` and make a later release publish an OTA update for a runtime nobody installed.
+> **Historical: this step and the next were only for the 0.1.0 build, which is already on Play. Do not repeat them.** Production builds come only from the [release workflow](#standard-release-from-main).
 
 **Who:** Mario, in his own terminal.
 
@@ -354,7 +355,7 @@ eas build --profile production --platform android
 3. Review and roll out. Internal testing releases are available to testers within minutes, with no Google review of the app content.
 4. Tag the built commit `vX.Y.Z` ([Versioning](#versioning)). This was done by hand for 0.1.0 only; from now on release-please creates the tag and nobody tags by hand ([Standard release](#standard-release-from-main)).
 
-A manual upload keeps the first release free of service-account credentials. Later releases are submitted by the release workflow ([Standard release from `main`](#standard-release-from-main)).
+A manual upload keeps the first release free of service-account credentials. Later releases are uploaded by the release workflow ([Standard release from `main`](#standard-release-from-main)).
 
 ### 8. Testers and opt-in link
 
@@ -468,7 +469,7 @@ A build without the three variables still opens, but sign-in and sync report a m
 - [ ] `main` (or `release/X.Y`) is green and the tag points to the built commit.
 - [ ] Once PROD exists: PROD was migrated from the tag before the build, and the EAS `production` environment holds the values of the backend the build is meant for.
 - [ ] The release pull request of release-please is merged, so `CHANGELOG.md`, the tag and the GitHub Release (with its notes) exist.
-- [ ] The release workflow run for the tag finished green on expo.dev **and took the expected route** (`update`, or `build` then `submit`, never `update` after a failed submit), and `app_versions` still holds only versions of store builds.
+- [ ] The release workflow run for the tag finished green on GitHub Actions **and took the expected route** (`update` or `build`), and `app_versions` still holds only versions of store builds.
 - [ ] Smoke test on an internal-track install: sign in as a guardian, register an athlete, record a training time offline, reconnect and confirm sync.
 - [ ] Data safety form still matches what the app collects and shares.
 - [ ] Target API level meets the current Play requirement.

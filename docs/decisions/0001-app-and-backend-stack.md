@@ -1,6 +1,6 @@
 # 0001. App and backend stack: Expo with Supabase and PowerSync
 
-- Status: Accepted; hosting and region amended by [0002](0002-backend-hosting-on-dokploy.md); sign-in amended by [0004](0004-sign-in-with-google-microsoft-and-email-code.md)
+- Status: Accepted; hosting and region amended by [0002](0002-backend-hosting-on-dokploy.md); sign-in amended by [0004](0004-sign-in-with-google-microsoft-and-email-code.md); builds and release amended on 2026-12-03, approved by the maintainer ([#1506](https://github.com/FatherApps/trailskill/issues/1506))
 - Date: 2026-10-24
 - Decider: maintainer
 - Issue: #11
@@ -35,7 +35,7 @@ Building offline sync by hand is the riskiest part of the pilot, so the backend 
 | Validation | Zod, with schemas shared between the app and the Edge Functions |
 | Design-system dependencies | i18next with react-i18next and expo-localization, `@expo-google-fonts/*`, react-native-svg, expo-keep-awake, expo-haptics, `@react-native-community/netinfo` (from the design system's React Native handoff) |
 | Tests | Jest with React Native Testing Library; Maestro for end-to-end flows |
-| Builds and release | EAS Build, Submit and Update (`docs/RELEASING.md`). Play builds are AAB; internal test builds may be APK. |
+| Builds and release | EAS Build in local mode on GitHub Actions, fastlane `upload_to_play_store` for Google Play, and EAS Update for OTA (`docs/RELEASING.md`). Play builds are AAB; internal test builds may be APK. Amended on 2026-12-03, approved by the maintainer ([#1506](https://github.com/FatherApps/trailskill/issues/1506)); before it: EAS Build, Submit and Update. |
 
 ## Alternatives considered
 
